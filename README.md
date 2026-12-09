@@ -1,5 +1,9 @@
 # FSM v40.11 (unbranded)
 
+**[⬇ Download FSM v40.11 (zip)](https://github.com/dshear78217-hash/Open-Source-Field-Management-Software/releases/latest/download/fsm-v40.11.zip)**
+
+<sub>[All releases](https://github.com/dshear78217-hash/Open-Source-Field-Management-Software/releases)</sub>
+
 A field service management (FSM) web app for scheduling, dispatch, a tech phone view, customers and service locations, estimates/proposals, invoices, maintenance plans, a fleet map, and an AI-agent API (REST + MCP).
 
 This is an **unbranded** copy: company name, logo and colors are neutral placeholders. There are no customer records, staff records, secrets or database ids in this repo.
