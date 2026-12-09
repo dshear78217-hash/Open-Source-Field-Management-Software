@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+
+# Wrangler local state (local D1 copies can hold real data)
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Database dumps and backups
+*.sql
+!migrations/*.sql
+!seed/demo.sql
+*.sql.gz
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+backups/
+backup*/
+
+# Supplier catalogs and pricing data (confidential)
+*.csv
+*.xlsx
+*.xls
+catalog*/
+pricelists/
+supplier*/
+
+# Logs, caches, test output
+*.log
+logs/
+__pycache__/
+*.pyc
+.cache/
+screens/
+screenshots/
+test-artifacts/
+tests/mcp-client/last-run.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

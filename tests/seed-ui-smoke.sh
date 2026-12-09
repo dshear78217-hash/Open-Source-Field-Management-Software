@@ -1,0 +1,5 @@
+cd /workspace/test-app6/x/code-plus-fsm
+H='X-Dev-User: office@example.com'; B=http://127.0.0.1:8811/api/v1
+curl -s -H "$H" -H 'content-type: application/json' -d '{"name":"UI Repair Checklist","applies_to_types":["repair"],"auto_add":true,"items":[{"label":"Check pressure","type":"checkbox"},{"label":"Reading","type":"number","unit":"psi"},{"label":"Filter","type":"dropdown","options":["Clean","Dirty"]},{"label":"Notes","type":"text"},{"label":"Overall","type":"pass_fail"}]}' $B/checklists > /dev/null
+CID=$(curl -s -H "$H" -H 'content-type: application/json' -d '{"name":"UI Smoke Cust","phone":"5205550999","force_duplicate":true,"address":"1 Smoke St","city":"Tucson","state":"AZ","zip":"85701","lat":32.22,"lng":-110.97}' $B/customers | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+curl -s -H "$H" -H 'content-type: application/json' -d "{\"customer_id\":$CID,\"summary\":\"UI smoke repair\",\"type\":\"repair\",\"create_anyway\":true}" $B/jobs | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])'

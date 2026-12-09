@@ -1,0 +1,26 @@
+name = "fsm"
+compatibility_date = "2026-11-01"
+pages_build_output_dir = "public"
+
+[vars]
+# Production: never enable the public ?as= / X-Dev-User bypass.
+DEV_AUTH = "0"
+# Open demo is retired. The app requires a signed-in employee (or the APP_PASSWORD break-glass). DEMO_OPEN is ignored for access control.
+DEMO_OPEN = "0"
+TRUCK_PROVIDER = "sample"   # "sample" | "reveal"
+# Card / wallet payments. Leave "off" and pick it in Settings > Payments (stripe | square | paypal | authorizenet | clover | helcim overrides).
+# Credentials are Pages secrets (npx wrangler pages secret put NAME), never values in this file.
+PAYMENTS_PROVIDER = "off"
+# Address autocomplete: "photon" (default, free) or "google" (needs GOOGLE_PLACES_API_KEY secret).
+GEO_PROVIDER = "photon"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fsm"
+database_id = "<YOUR_D1_DATABASE_ID>"
+migrations_dir = "migrations"
+
+# Optional photo storage. Uncomment after `wrangler r2 bucket create fsm-photos`.
+# [[r2_buckets]]
+# binding = "PHOTOS"
+# bucket_name = "fsm-photos"

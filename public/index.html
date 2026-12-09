@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D10">
+<title>FSM</title>
+<link rel="icon" href="favicon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css?v=40.11">
+<script src="brand.js?v=40.11" type="module"></script>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css?v=26">
+</head>
+<body>
+<header class="top">
+  <a href="#/" class="brand"><img src="logo.svg" data-brand="logo" alt="Your Company"><span data-brand="app">FSM</span></a>
+  <button type="button" class="menu-btn" id="menu-btn" aria-label="Open menu" aria-controls="nav-drawer" aria-expanded="false">
+    <span class="menu-bars" aria-hidden="true"></span>
+  </button>
+  <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+  <div class="nav-drawer" id="nav-drawer">
+    <nav id="nav"></nav>
+    <div id="who"></div>
+  </div>
+</header>
+<main id="app"><p class="muted">Loading…</p></main>
+
+<nav class="tabbar" id="tabbar" aria-label="Main"></nav>
+<div id="toast"></div>
+<script src="vendor/leaflet/leaflet.js?v=26"></script>
+<script src="app.js?v=40.11" type="module"></script>
+</body>
+</html>

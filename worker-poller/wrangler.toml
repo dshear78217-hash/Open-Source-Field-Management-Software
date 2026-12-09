@@ -1,0 +1,15 @@
+name = "fsm-poller"
+main = "index.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["* * * * *"]   # every minute; Reveal positions typically update every 30-90 s while moving
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fsm"
+database_id = "<YOUR_D1_DATABASE_ID>"   # same id as the Pages app
+
+# Secrets (wrangler secret put ...): REVEAL_CLIENT_ID, REVEAL_CLIENT_SECRET
+[vars]
+REVEAL_LOCATION_URL = ""   # TODO: Vehicle Update API URL with {vehicle}, confirm on developers.vzconnect.com
