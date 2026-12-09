@@ -92,3 +92,7 @@ npx wrangler pages deploy public --project-name fsm --branch main
 | `tests/` | Test scripts |
 | `docs/payments/` | Payment provider setup notes |
 | `AGENTS.md` | Guide for connecting an AI agent |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
