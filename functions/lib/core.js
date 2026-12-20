@@ -28,7 +28,8 @@ export const LABELS = ['SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM SWITCHOVER', 'C
 /** Labels a NEW job may use (v30): no CALLBACK (visit type) and no ON CALL (schedule indicator). LABELS stays the display list. */
 export const CREATE_LABELS = LABELS.filter(l => l !== 'CALLBACK' && l !== 'ON CALL');
 const TYPE_LABEL = { repair: 'SERVICE CALL', maintenance: 'MAINTENANCE', install: 'INSTALL', swamp_cooler: 'SWAMP COOLER', water_heater: 'WATER HEATER', emergency: 'EMERGENCY CALL' };
-const STATUS_ALIAS = { scheduled: 'idle', on_site: 'at_job', done: 'complete' };   // old names still accepted
+const STATUS_ALIAS = { scheduled: 'idle', on_site: 'at_job', onsite: 'at_job', done: 'complete', completed: 'complete' };   // old names still accepted
+const normTechStatus = v => { const k = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_'); return STATUS_ALIAS[k] || k; };
 export const DEFAULT_SIGNATURE = 'Entered By Work Flow.';
 export const sigOf = actor => (actor && actor.signature) || DEFAULT_SIGNATURE;     // per-agent, configurable on the AI agents page
 export const aiSuffix = (t, sig = DEFAULT_SIGNATURE) => { t = String(t || '').trim(); return t.endsWith(sig) ? t : (t ? t + ' ' : '') + sig; };
@@ -875,13 +876,23 @@ export async function setJobStatus(env, actor, a, ctx) {
   const j = await one(env, 'SELECT * FROM jobs WHERE id=?', a.id);
   if (!j) throw err('Job not found', 404);
   const isTech = actor.type === 'user' && actor.role === 'tech';
-  if (isTech) { if (j.tech_id !== actor.id) throw err('Not your job', 403); }
-  else must(actor, actor.type === 'agent' ? 'schedule' : 'admin');
-  const to = STATUS_ALIAS[a.status] || a.status;
-  if (!(to in TORDER) && to !== 'canceled') throw err('status must be idle, en_route, at_job, complete or canceled');
+  if (isTech && j.tech_id !== actor.id) throw err('Not your job', 403);
+  const agentCancelOnly = actor.type === 'agent' && !actor.scopes.includes('status');
+  if (isTech) { /* checked above */ }
+  else if (actor.type === 'agent') { if (agentCancelOnly) must(actor, 'schedule'); }
+  else must(actor, 'admin');
+  const to = normTechStatus(a.status);
+  if (!(to in TORDER) && to !== 'canceled') throw err('status must be idle, en_route, at_job (on_site), complete (completed/done) or canceled');
   const backward = to === 'canceled' || TORDER[to] < TORDER[j.status];
   if (backward && isTech) throw err('Only the office can move a job backward or cancel it', 403);
-  if (actor.type === 'agent' && to !== 'canceled') throw err('Agents can cancel jobs but tech statuses come from the techs and truck GPS', 403);
+  if (actor.type === 'agent' && to === 'canceled') must(actor, 'schedule');
+  if (agentCancelOnly && to !== 'canceled') throw err('Agents can cancel jobs but tech statuses need the "status" scope', 403);
+  if (actor.type === 'agent' && to !== 'canceled') must(actor, 'status');
+  let agentUserId = null;
+  if (actor.type === 'agent' && a.user_id !== undefined && a.user_id !== null && a.user_id !== '') {
+    agentUserId = Number(a.user_id);
+    if (!Number.isInteger(agentUserId) || !(await one(env, 'SELECT 1 x FROM users WHERE id=?', agentUserId))) throw err('user_id must be an existing user id');
+  }
   if (a.expect_status && a.expect_status !== j.status) throw err(`This job is now ${TECH_LABEL[j.status]} (someone else changed it). Reload and check before changing it.`, 409, { current_status: j.status });
   const byPerson = actor.type === 'user';
   if (byPerson && to !== j.status) {   // time-affecting changes show a diff and need an explicit confirm; closing a dialog never applies anything
@@ -890,7 +901,7 @@ export async function setJobStatus(env, actor, a, ctx) {
   }
   const notify = a.notify_customer ? ' (customer notification requested but customer texts/emails are OFF)' : '';
   // Manual override always wins: moving a job backward or canceling pauses GPS automation for it.
-  const r = await applyTechStatus(env, j, to, { source: isTech ? 'tech' : (actor.type === 'agent' ? 'system' : 'office'), user_id: actor.type === 'user' ? actor.id : null,
+  const r = await applyTechStatus(env, j, to, { source: isTech ? 'tech' : (actor.type === 'agent' ? 'system' : 'office'), user_id: actor.type === 'user' ? actor.id : agentUserId,
     lat: num(a.lat), lng: num(a.lng), accuracy: num(a.accuracy), note: (a.note ? String(a.note) : '') + notify || null, force: actor.type === 'user' && !!a.force, pauseAuto: backward });
   await audit(env, actor, ctx, 'job.status', 'job', a.id, { from: r.from, to, automation_paused: backward || undefined, note: a.note, next_job: r.next_job?.job_no, suggested_done: r.suggestions });
   const job = await getJob(env, { type: 'agent', scopes: ['read'] }, { id: a.id });
@@ -901,12 +912,22 @@ export async function setJobStatus(env, actor, a, ctx) {
   job.effects = { next_job_en_route: r.next_job, prompt_invoice_dictation: r.prompt_invoice, done_suggestions_for: r.suggestions.map(id => sugNo[id] || '') };
   return job;
 }
+/** MCP set_tech_status: tech statuses only (never cancel), requires the agent's "status" scope. */
+export async function setTechStatusByAgent(env, actor, a, ctx) {
+  must(actor, 'status');
+  const to = normTechStatus(a.status);
+  if (to === 'canceled') throw err('set_tech_status does not cancel jobs; use cancel_job');
+  if (!(to in TORDER)) throw err('status must be idle, en_route, at_job (on_site), or complete (completed/done)');
+  const id = Number(a.id);
+  if (!Number.isInteger(id) || id <= 0) throw err('job_id must be the numeric job id');
+  return setJobStatus(env, actor, { ...a, id }, ctx);
+}
 export async function previewJobStatus(env, actor, a) {
   must(actor, 'read');
   const j = await one(env, 'SELECT * FROM jobs WHERE id=?', a.id);
   if (!j) throw err('Job not found', 404);
   if (actor.type === 'user' && actor.role === 'tech' && j.tech_id !== actor.id) throw err('Not your job', 403);
-  const to = STATUS_ALIAS[a.status] || a.status;
+  const to = normTechStatus(a.status);
   if (!(to in TORDER) && to !== 'canceled') throw err('status must be idle, en_route, at_job, complete or canceled');
   return previewStatus(env, j, to);
 }
@@ -1675,7 +1696,7 @@ export async function listAgents(env, actor) {
 }
 export async function createAgent(env, actor, a, ctx, sha256hex) {
   must(actor, 'admin');
-  const scopes = (Array.isArray(a.scopes) ? a.scopes : String(a.scopes || 'read').split(',')).map(s => s.trim()).filter(s => ['read', 'schedule', 'invoice', 'chat', 'import'].includes(s));
+  const scopes = (Array.isArray(a.scopes) ? a.scopes : String(a.scopes || 'read').split(',')).map(s => s.trim()).filter(s => ['read', 'schedule', 'invoice', 'chat', 'import', 'status'].includes(s));
   if (!a.name) throw err('name is required');
   if (!scopes.includes('read')) scopes.unshift('read');
   let key = null, hash = null, prefix = null;

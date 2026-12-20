@@ -1,13 +1,13 @@
 import { handleLogin, handleLogout } from './lib/session-login.js';
-// Prefix strip (/customfsm), security headers, and session lockdown.
+// Prefix strip (/customfsm or /fsm), security headers, and session lockdown.
 // Public: the sign-in shell + its static assets, robots.txt (Disallow: /; the noindex header still applies), POST /api/login and logout, and inbound
 // webhooks that verify their own signature or secret. Everything else needs a session,
 // a verified Access JWT, a cpk_ agent key, or DEV_AUTH=1 (local tests only).
 // DEMO_OPEN is ignored: the shop is not a public demo.
 
 function stripPrefix(pathname) {
-  if (pathname === '/customfsm' || pathname.startsWith('/customfsm/')) {
-    return pathname.slice('/customfsm'.length) || '/';
+  for (const pre of ['/customfsm', '/fsm']) {
+    if (pathname === pre || pathname.startsWith(pre + '/')) return pathname.slice(pre.length) || '/';
   }
   return pathname;
 }
@@ -22,7 +22,7 @@ function isPublic(method, path) {
   if (/^\/api\/payments\/webhook\/[a-z]+$/.test(path)) return m === 'POST';
   if (/^\/pay\/[a-f0-9]{48}(\/return)?$/.test(path)) return m === 'GET' || m === 'HEAD' || (m === 'POST' && path.endsWith('/return'));
   // Public customer invoice and its PDF (48-hex token, same format the app mints). GET/HEAD only.
-  if (/^\/invoice\/[0-9a-f]{48}(\/pdf)?$/.test(path)) return m === 'GET' || m === 'HEAD';
+  if (/^\/invoice\/[0-9a-f]{48}(\/pdf|\/files\/[0-9]+)?$/.test(path)) return m === 'GET' || m === 'HEAD';   // /files/<id>: only opted-in files of that document (checked in the route)
   // Customer signs a proposal: POST only, exact path, 48-hex token (validated again, with expiry/revocation, inside the handler).
   if (/^\/invoice\/[0-9a-f]{48}\/sign$/.test(path)) return m === 'POST';
   if (!(m === 'GET' || m === 'HEAD')) return false;
@@ -32,16 +32,23 @@ function isPublic(method, path) {
   return /\.(js|css|svg|png|jpe?g|gif|webp|ico|woff2?|map|webmanifest)$/i.test(path);
 }
 
-function cookiePath(setCookie, prefixed) {
+function cookiePath(setCookie, prefixed, originalPath) {
   if (!prefixed) return setCookie;
-  return setCookie.replace(/;\s*Path=\/(?=;|$)/gi, '; Path=/customfsm');
+  const pre = ['/customfsm', '/fsm'].find(x => originalPath === x || originalPath.startsWith(x + '/'));
+  return pre ? setCookie.replace(/;\s*Path=\/(?=;|$)/gi, '; Path=' + pre) : setCookie;
 }
 
 export async function onRequest(context) {
   const { request, next, env } = context;
   const incoming = new URL(request.url);
   const originalPath = incoming.pathname;
-  const prefixed = originalPath === '/customfsm' || originalPath.startsWith('/customfsm/');
+  if (originalPath === '/fsm' || originalPath === '/customfsm') {
+    const redir = new URL(request.url);
+    redir.pathname = originalPath + '/';
+    return new Response(null, { status: 301, headers: { Location: redir.pathname + redir.search, 'X-Robots-Tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
+  }
+  const mountPrefix = ['/customfsm', '/fsm'].find(x => originalPath === x || originalPath.startsWith(x + '/')) || '';
+  const prefixed = !!mountPrefix;
   const path = stripPrefix(originalPath);
 
   const headersOut = {
@@ -55,8 +62,8 @@ export async function onRequest(context) {
     cleaned.delete('X-Gate-Email');
   }
 
-  // Handle login/logout here so POST /customfsm/api/login works even if the function
-  // router still sees the prefixed path. Cookie is Path=/; rewritten to /customfsm below.
+  // Handle login/logout here so POST /customfsm/api/login or /fsm/api/login works even if the function
+  // router still sees the prefixed path. Cookie is Path=/; rewritten to /fsm below.
   if (request.method === 'POST' && (path === '/api/login' || path === '/api/v1/auth/login')) {
     const res = await handleLogin(request, env, incoming);
     return finish(res, prefixed, incoming, path, headersOut);
@@ -76,7 +83,7 @@ export async function onRequest(context) {
   if (!allowed) {
     const wantsHtml = (cleaned.get('Accept') || '').includes('text/html') && !path.startsWith('/api/') && path !== '/mcp' && !path.startsWith('/mcp/');
     if (wantsHtml) {
-      const loc = (prefixed ? '/customfsm' : '') + '/signin';
+      const loc = mountPrefix + '/signin';
       return new Response(null, { status: 302, headers: { ...headersOut, Location: loc, 'cache-control': 'no-store' } });
     }
     return new Response(JSON.stringify({ error: { message: 'Sign in required', status: 401, data: { sign_in: true } } }), {
@@ -115,7 +122,7 @@ export async function onRequest(context) {
 function finish(res, prefixed, incoming, destPath, headersOut) {
   const out = new Headers();
   for (const [k, v] of res.headers) {
-    if (k.toLowerCase() === 'set-cookie') out.append('set-cookie', cookiePath(v, prefixed));
+    if (k.toLowerCase() === 'set-cookie') out.append('set-cookie', cookiePath(v, prefixed, incoming.pathname));
     else out.set(k, v);
   }
   out.set('X-Robots-Tag', headersOut['X-Robots-Tag']);

@@ -1,4 +1,4 @@
-// Website Employee Login: POST /api/login (also /customfsm/api/login after the prefix is stripped).
+// Website Employee Login: POST /api/login (also /customfsm/api/login or /fsm/api/login after the prefix is stripped).
 // Alias of POST /api/v1/auth/login. Body: {username, password}. 200 {ok:true} + Set-Cookie, or {error:{message,status}}.
 import { handleLogin } from '../lib/session-login.js';
 

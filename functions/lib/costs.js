@@ -52,14 +52,45 @@ export async function renderPrintHtml(env, actor, { id }) {
   const t = d.totals, title = d.kind === 'estimate' ? 'Estimate' : 'Invoice';
   const rows = d.lines.map(l => `<tr><td><b>${esc(l.name || l.description)}</b>${l.name && l.description && l.description !== l.name ? `<div class="s">${esc(l.description)}</div>` : ''}</td><td class="r">${esc(l.qty)}</td><td class="r">${money(l.unit_price)}</td><td class="r">${money(l.line_total)}</td></tr>`).join('');
   const addr = [d.address, [d.city, d.state].filter(Boolean).join(', '), d.zip].filter(Boolean).join(' ');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} ${esc(d.number)}</title>
-<style>body{font:14px/1.45 system-ui,sans-serif;color:#111;max-width:780px;margin:0 auto;padding:20px}h1{margin:0 0 4px;font-size:24px}.s{font-size:12px;color:#555}.r{text-align:right}table{width:100%;border-collapse:collapse;margin:14px 0}th,td{padding:7px 6px;border-bottom:1px solid #ddd;text-align:left;vertical-align:top}th{font-size:12px;text-transform:uppercase;color:#555}.tot td{border:0;padding:3px 6px}.tot .g td{font-weight:700;font-size:16px;border-top:2px solid #111}.meta{display:flex;flex-wrap:wrap;gap:6px 24px;margin:8px 0}.btn{display:inline-block;margin-bottom:12px;padding:6px 12px;border:1px solid #999;border-radius:6px;background:#fff;cursor:pointer}@media print{.noprint{display:none}body{padding:0}}</style></head><body>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} ${esc(d.number)} — ${esc(BRAND.companyName)}</title>
+<style>
+  body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#111;max-width:780px;margin:0 auto;padding:24px;background:#fff}
+  .hdr{background:#111;color:#fff;padding:20px 24px;border-radius:10px;border-bottom:5px solid #FFC300;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+  .hdr-brand{font-size:22px;font-weight:800;letter-spacing:.02em;color:#FFC300}
+  .hdr-sub{font-size:12px;color:#e5e5e5;margin-top:3px}
+  .hdr-doc{text-align:right}
+  .hdr-doc .k{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#FFC300;font-weight:700}
+  .hdr-doc .n{font-size:22px;font-weight:800;color:#fff}
+  .s{font-size:12px;color:#555}.r{text-align:right}
+  table{width:100%;border-collapse:collapse;margin:16px 0}
+  th,td{padding:9px 8px;border-bottom:1px solid #e5e5e5;text-align:left;vertical-align:top}
+  th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#111;background:#FFF9E0;border-bottom:2px solid #FFC300}
+  .tot td{border:0;padding:4px 8px}
+  .tot .g td{font-weight:800;font-size:17px;background:#111;color:#FFC300;padding:9px 10px}
+  .meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;margin:12px 0 18px;padding:14px 16px;background:#fafafa;border:1px solid #e5e5e5;border-radius:8px}
+  .btn{display:inline-block;margin-bottom:14px;padding:8px 16px;border:0;border-radius:7px;background:#111;color:#FFC300;font-weight:700;cursor:pointer;font-size:14px}
+  .ftr{margin-top:28px;padding-top:12px;border-top:2px solid #FFC300;font-size:12px;color:#555;text-align:center}
+  @media print{.noprint{display:none}body{padding:0}.hdr,.tot .g td,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body>
 <button class="btn noprint" onclick="window.print()">Print / Save as PDF</button>
-<h1>${esc(title)} ${esc(d.number)}</h1>${d.wex_number ? `<div class="s">WEX ${esc(d.wex_number)}</div>` : ''}
-<div class="meta"><div><b>${esc(BRAND.companyName)}</b>${BRAND.contactLine ? `<br>${esc(BRAND.contactLine)}` : ''}</div><div><b>Bill to</b><br>${esc(d.customer)}${addr ? `<br>${esc(addr)}` : ''}</div>
-<div>${d.issue_date ? `Issued ${esc(day(d.issue_date))}<br>` : ''}${d.payment_terms ? `Terms ${esc(d.payment_terms)}<br>` : ''}${d.due_date ? `<b>Due ${esc(day(d.due_date))}</b><br>` : ''}${d.job_no ? `Job ${esc(d.job_no)}` : ''}</div></div>
+<div class="hdr">
+  <div>
+    <div class="hdr-brand">${esc(BRAND.companyName)}</div>
+    <div class="hdr-sub">${esc(BRAND.contactLine || '')}</div>
+  </div>
+  <div class="hdr-doc">
+    <div class="k">${esc(title)}</div>
+    <div class="n">${esc(d.number)}</div>
+  </div>
+</div>
+<div class="meta">
+  <div><b>Bill to</b><br>${esc(d.customer)}${addr ? `<br>${esc(addr)}` : ''}</div>
+  <div>${d.issue_date ? `Issued: <b>${esc(day(d.issue_date))}</b><br>` : ''}${d.payment_terms ? `Terms: ${esc(d.payment_terms)}<br>` : ''}${d.due_date ? `Due: <b>${esc(day(d.due_date))}</b><br>` : ''}${d.job_no ? `Job: ${esc(d.job_no)}` : ''}</div>
+</div>
 <table><tr><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr>${rows}</table>
-<table class="tot" style="width:260px;margin-left:auto"><tr><td>Subtotal</td><td class="r">${money(t.subtotal)}</td></tr>${t.discount ? `<tr><td>Discount</td><td class="r">-${money(t.discount)}</td></tr>` : ''}${t.tax_exempt ? `<tr><td>Tax exempt</td><td class="r">${money(0)}</td></tr>` : t.tax ? `<tr><td>Tax (${esc(t.tax_rate)}%)</td><td class="r">${money(t.tax)}</td></tr>` : ''}${t.card_surcharge ? `<tr><td>Card fee</td><td class="r">${money(t.card_surcharge)}</td></tr>` : ''}
+<table class="tot" style="width:280px;margin-left:auto"><tr><td>Subtotal</td><td class="r">${money(t.subtotal)}</td></tr>${t.discount ? `<tr><td>Discount</td><td class="r">-${money(t.discount)}</td></tr>` : ''}${t.tax_exempt ? `<tr><td>Tax exempt</td><td class="r">${money(0)}</td></tr>` : t.tax ? `<tr><td>Tax (${esc(t.tax_rate)}%)</td><td class="r">${money(t.tax)}</td></tr>` : ''}${t.card_surcharge ? `<tr><td>Card fee</td><td class="r">${money(t.card_surcharge)}</td></tr>` : ''}
 <tr class="g"><td>Total</td><td class="r">${money(t.total)}</td></tr>${t.paid ? `<tr><td>Paid</td><td class="r">-${money(t.paid)}</td></tr><tr><td><b>Balance due</b></td><td class="r"><b>${money(t.balance)}</b></td></tr>` : ''}</table>
-${d.notes ? `<p>${esc(d.notes)}</p>` : ''}</body></html>`;
+${d.notes ? `<p style="margin-top:16px;padding:12px;background:#fafafa;border-left:4px solid #FFC300">${esc(d.notes)}</p>` : ''}
+<div class="ftr">${esc(BRAND.invoiceFooter || 'Thank you for choosing ' + BRAND.companyName)}</div>
+</body></html>`;
 }

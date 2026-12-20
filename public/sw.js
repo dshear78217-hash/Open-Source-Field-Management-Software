@@ -1,8 +1,8 @@
 // Offline shell for the tech phone: caches the app files; GETs to /api/v1 are network-first with the last good copy as fallback
 // (so "My day" opens with no signal). Status taps made offline are queued by app.js and sent when the phone is back online.
 const PREFIX = new URL(self.registration.scope).pathname.replace(/\/$/, '');
-const SHELL = 'fsm-shell-v40.11', API = 'fsm-api-v26';
-const FILES = [PREFIX + '/', PREFIX + '/app.js?v=40.11', PREFIX + '/app.css?v=40.11', PREFIX + '/brand.js?v=40.11', PREFIX + '/logo.svg', PREFIX + '/favicon.svg', PREFIX + '/manifest.webmanifest'];
+const SHELL = 'fsm-shell-v40.21', API = 'fsm-api-v26';
+const FILES = [PREFIX + '/', PREFIX + '/app.js?v=40.21', PREFIX + '/app.css?v=40.21', PREFIX + '/brand.js?v=40.21', PREFIX + '/logo.svg', PREFIX + '/favicon.svg', PREFIX + '/manifest.webmanifest'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   const keep = new Set([SHELL, API]);

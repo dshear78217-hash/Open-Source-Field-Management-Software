@@ -30,7 +30,7 @@ export async function onRequest({ request, env, params }) {
     const f = Object.fromEntries([...form.entries()].filter(([, v]) => typeof v === 'string'));
     const links = await linksFromBody(env, f);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const out = await addFile(env, actor, { ...links, filename: file.name, content_type: file.type, bytes, kind: f.kind, note: f.note, wex_id: f.wex_id }, { via: actor.type === 'agent' ? 'rest' : 'ui' }, { strict: true });
+    const out = await addFile(env, actor, { ...links, filename: file.name, content_type: file.type, bytes, kind: f.kind, note: f.note, wex_id: f.wex_id, customer_visible: f.customer_visible, include_with_invoice: f.include_with_invoice }, { via: actor.type === 'agent' ? 'rest' : 'ui' }, { strict: true });
     return json(out, out.duplicate ? 200 : 201);
   } catch (e) { return errorResponse(e); }
 }

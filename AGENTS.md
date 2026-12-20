@@ -25,6 +25,7 @@ Scopes:
 - `invoice` – create estimates/invoices, add and edit lines, Save Progress (drafts only; finalize, present, collect and convert stay with the office)
 - `import` – idempotent, add/merge-only WEX/Payzerware import (`import_wex` / `POST /api/v1/import/wex`)
 - `chat` – internal chat drafts (still needs a person to approve and send)
+- `status` – set a job's tech status (Idle / En Route / At Job / Complete) via `POST /jobs/{id}/status` or MCP `set_tech_status`
 
 Minting keys, webhooks, the audit log, users and settings need an office admin who is signed in (Access or the office password).
 That holds even when the site is an "open demo" where strangers can click around (`DEMO_OPEN=1`): they cannot create keys.
@@ -53,7 +54,7 @@ Service tokens can be used on `app.` (add a *Service Auth* policy to the Access 
 - **Idempotency**: send `Idempotency-Key: <unique>` (REST) or `idempotency_key` (MCP tool arg) on writes. Repeats within 24 h
   return the first result instead of booking twice.
 - **Rate limit**: 60 requests/minute per agent by default (adjustable). Over the limit → HTTP 429.
-- Agents can't change field statuses (en route / on site / done come from techs and truck GPS), settings, keys, or GPS automation.
+- Agents can't change settings, keys, or GPS automation. Field/tech statuses (Idle / En Route / At Job / Complete) can only be changed by agents whose key has the `status` scope (see section 7); without it agents get 403.
 
 ## 3. MCP
 Claude Desktop / Cursor / any MCP client that supports remote servers:
@@ -132,7 +133,15 @@ treat deliveries as at-least-once (failed ones are retried by the cron Worker).
 ## 7. Status changes and the diff/confirm rule
 People changing a tech status get `409 {needs_confirmation, diff}` first (Actual start/end, job time, next job) and must resend
 with `confirm: true`; `GET /jobs/{id}/status-preview?status=` applies nothing. Send `expect_status` so a stale screen can't
-overwrite someone else's change. Agents can't set tech statuses at all.
+overwrite someone else's change.
+- **Agents with the `status` scope** can set a job's tech status: `POST /api/v1/jobs/{id}/status` with JSON `{ "status": "at_job" }`
+  (optional `note`, `user_id`, `expect_status`), or the MCP tool `set_tech_status` `{ job_id, status, note?, user_id?, expect_status? }`.
+  `{id}` / `job_id` is the numeric job id, not the `J-…` number. Values: `idle`, `en_route`, `at_job`, `complete`; aliases
+  `on_site` → `at_job`, `completed` / `done` → `complete` (case, spaces and dashes ignored). Agents skip the people-only confirm diff.
+  Same shop rules apply: En Route starts Actual start, Complete sets Actual end and moves the tech's next job today to En Route,
+  one active job per tech (409 otherwise). Moving backward pauses GPS automation for that job. Agents without the `status` scope get 403
+  (they can still cancel with the `schedule` scope). Per-visit status (`POST /jobs/{id}/visits/{visit_id}/status`) stays people-only.
+  Changes are audit-logged as the agent (`job.status`, via rest/mcp).
 
 ## 8. Calls and texts, nearest tech, money report
 - **Log a call or text** on a customer's timeline: `log_customer_contact` / `POST /customers/{id}/messages` with `channel` (`call`|`text`|`email`),
@@ -487,3 +496,28 @@ Customer page job lists (open requests and the Jobs accordion) and the job page 
 ## 25. Job header lifecycle chip removed (asset v40.9.2, no migration)
 
 The job page header no longer shows the derived lifecycle chip (`LIFE[j.lifecycle]`) next to Tech status. Job / Appointment / Tech chips stay. `statusChips` is only used on that header; Job at a glance is unchanged. Asset `?v=40.9.2`, cache `fsm-shell-v40.9.2`. See `UI-CHANGES-v40.9.2.md`.
+
+## Invoice attachments: include photos / receipts with the customer invoice (opt-in)
+Files are **staff-only by default** (`customer_visible` = false). A file shows up for the customer only when it is
+**linked to the invoice/proposal** (`document_id`) **and** marked `customer_visible: true`.
+
+- **Upload already opted in:** `POST /api/v1/files` (or MCP `upload_file`) with `document_id` and optional
+  `"customer_visible": true` (alias `"include_with_invoice": true`). Default false. Multipart `POST /api/files` accepts the same form field.
+- **Toggle an existing file:** `PATCH /api/v1/files/{id}` with `{ "customer_visible": true }` or `{ "customer_visible": false }`
+  (alias `include_with_invoice`). MCP: `set_file_customer_visible` `{ file_id, customer_visible }`.
+  Allowed for office admins and agent keys with the `invoice` or `schedule` scope. Every change is audit-logged (`attachment.customer_visible`).
+- **Read:** `GET /api/v1/files?document_id=…` / MCP `list_files` return `customer_visible` (true/false) on each file.
+- **Customer sees:** an "Attached photos & receipts" section on the public invoice page (`/invoice/{token}`): image thumbnails that open
+  full size, and download links for PDFs. The invoice email gets the same block with links (and image previews).
+- **Public file URL:** `GET /invoice/{token}/files/{file_id}` (under the app's mount path, if any). It serves bytes only when the token is a
+  valid public view link, the file is linked to that token's document, and `customer_visible` is true; otherwise **404**.
+  Turning the flag off makes the public link stop working immediately.
+- Staff UI: the invoice/proposal page has a "Files & receipts" card with an "Include with customer invoice" checkbox per file.
+
+## Read-only invoice PDF and email preview for agents
+- `GET /api/v1/documents/{id}/invoice-pdf` and `GET /api/v1/documents/{id}/email-preview` are **read-only** and allowed for agent keys with the
+  `read` or `invoice` scope. Agents can read them for drafts too. Nothing is created or changed: no public view link is minted and the status stays the same.
+- `email-preview` returns `to`, `subject`, `text` (same as `body`), `html`, and `link: null` with a `link_note`, because the real customer link
+  is only created by the office when it presents or sends.
+- Sending, presenting, paying, recording payments, finalizing and voiding stay **office only**: agents get 403 on `email-send`, `mark`, `payments`,
+  `finalize` and `void`.

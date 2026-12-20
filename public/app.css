@@ -1573,3 +1573,121 @@ a.invchip:hover{text-decoration:none;background:#bae6fd}
   .oreq .jcounts,.jrow .jcounts{display:block;width:100%;margin:2px 0 0;font-size:13px;white-space:normal}
   .jcounts-line{font-size:15px;font-weight:700}
 }
+
+/* CB-120: schedule blocks are divs so the tenant phone can be a real tel: link */
+.jblock[data-href]{cursor:pointer}
+.jblock .jtel,.tlist a.jtel{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;-webkit-tap-highlight-color:rgba(0,0,0,.1)}
+.tlist a.jtel{display:inline-block;padding:4px 0;font-weight:700}
+@media (pointer:coarse){.jblock .jtel,.tlist a.jtel{padding-top:3px;padding-bottom:3px}}
+
+/* CB-122: customer profile redesign */
+.accs,.accs>*,details.acc,.acc-body,.cpsecs,.cpsec,.cpsec-b{min-width:0;max-width:100%}
+.accs{grid-template-columns:minmax(0,1fr)}
+details.acc{min-width:0}
+.prof .row{flex-wrap:wrap;min-width:0}
+.cp-contact{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;align-items:center;min-width:0}
+.cp-contact a{font-weight:700;overflow-wrap:anywhere;min-width:0}
+.cp-hactions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:0 0 auto}
+.prof .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media (min-width:760px){.prof .kpis{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
+.prof .kpis .kpi{min-width:0;overflow-wrap:anywhere}
+button.kpi.cpk{font:inherit;text-align:left;cursor:pointer;border:1px solid var(--line)}
+.cptabs{display:flex;gap:6px;overflow-x:auto;padding:6px 0 10px;position:sticky;top:0;z-index:5;background:var(--bg,#f3f4f6);scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.cptab{flex:0 0 auto;border:1px solid #d1d5db;background:#fff;border-radius:999px;padding:7px 12px;font:inherit;font-weight:700;font-size:13px;cursor:pointer;color:#111;white-space:nowrap}
+.cptab.on{background:#111;color:#FFC300;border-color:#111}
+.cptab-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:999px;background:#FFC300;color:#111;font-size:11px;margin-left:2px}
+.cptab.on .cptab-n{background:#FFC300;color:#111}
+.cpsecs{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+@media (min-width:1000px){.cpsecs{grid-template-columns:repeat(2,minmax(0,1fr))}.cpsecs>.cp-notes,.cpsec[data-sec="places"],.cpsec[data-sec="timeline"],.cpsec[data-sec="people"]{grid-column:1/-1}}
+.cpsec{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:hidden}
+.cpsec[hidden],.cp-notes[hidden]{display:none!important}
+.cpsec-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-bottom:2px solid #FFC300;padding-bottom:6px;margin-bottom:8px;min-width:0}
+.cpsec-t{margin:0;font-size:16px;min-width:0;overflow-wrap:anywhere}
+.cpsec-s{margin:-4px 0 8px;overflow-wrap:anywhere}
+.cpsec-b{overflow-x:auto}
+.cpsec .inner{padding:0}
+/* locations with nested equipment */
+.cpl-list{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+@media (min-width:1000px){.cpl-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.card.loc.cpl{margin:0;min-width:0;border-left:4px solid #111;display:flex;flex-direction:column;gap:8px}
+.cpl-head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-start;min-width:0}
+.cpl-title{flex:1 1 180px;min-width:0}
+.cpl-name{font-weight:800;font-size:16px;overflow-wrap:anywhere;color:#111}
+.cpl-addr{overflow-wrap:anywhere}
+.cpl-badges{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
+.cpl-info{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;min-width:0}
+.cpl-m{min-width:0;overflow-wrap:anywhere}
+.cpl-people .cpl-p{display:inline-block;margin-right:8px}
+.cptel{font-weight:700;white-space:nowrap}
+.cpl-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;min-width:0}
+.cpl-actions>details{min-width:0}
+.cpl-edit[open],.cpe-add[open]{flex:1 1 100%}
+.cpl-edit summary,.cpe-add summary,.cpe-edit summary{list-style:none;cursor:pointer;display:inline-block}
+.cpl-edit summary::-webkit-details-marker,.cpe-add summary::-webkit-details-marker{display:none}
+.cpl-editbody{margin-top:8px;padding:10px;border:1px dashed #d1d5db;border-radius:10px;min-width:0}
+.cpl-lab{display:block;font-size:12px;font-weight:700;margin-bottom:6px}
+.cpl-editbody .f{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px 14px}
+.cpl-editbody .f label{display:block;min-width:0}
+.cpl-editbody input.ip{border-color:#cfd6dd;background:#fff;width:100%;box-sizing:border-box}
+.cpl-eq{border-top:1px solid var(--line);padding-top:8px;min-width:0}
+.cpl-eq-h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:6px}
+.eqgrid.cpe-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:8px;min-width:0}
+.eq.cpe{padding:8px 10px;min-width:0;overflow-wrap:anywhere}
+.cpe-top{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;min-width:0}
+.cpe-bm{min-width:0}
+.cpe-meta{display:flex;flex-wrap:wrap;gap:2px 10px;color:#374151}
+.cpe-chips{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+.cpe-edit{margin-top:4px}
+.cpe-edit[open]{border-top:1px dashed #e5e7eb;padding-top:6px}
+.cpe .photos{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.cpe .ph{max-width:100%;overflow-wrap:anywhere}
+.cpe .f2{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:4px 10px}
+.cpe .f2 label{min-width:0}
+.cpl-none{margin:0}
+/* schedule card customer name */
+.jblock .jcust{display:block;position:static;font-weight:800;font-size:12px;line-height:1.2;color:#111;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
+.jblock .jcust + .jname,.jblock .jname{min-width:0}
+.jcust-list{font-weight:800}
+
+.cpsec-b table.sl{width:100%}
+.cpsec-b table.sl td,.cpsec-b table.sl th{overflow-wrap:break-word}
+.cpsec-b .jrow{flex-wrap:wrap;min-width:0}
+.cp-hactions .btn.ghost{border:1px solid #d1d5db;background:#fff}
+.cpsec-b .card,.cpsec-b .inner,.cpsec-b table.sl{max-width:100%;min-width:0;box-sizing:border-box}
+.cpsec[data-sec="people"] .card{overflow-x:auto}.cpsec[data-sec="people"] table.sl{width:100%!important;max-width:100%!important}.cpsec[data-sec="people"] table.sl input.ip{width:100%;min-width:0;box-sizing:border-box}.cpsec[data-sec="people"] table.sl select.ip{max-width:100%}
+
+/* CB-122 follow-up: collapsible profile sections, main location first, files by location */
+.cpsecs,.cpsec,.cpsec-b{max-width:100%;min-width:0;width:100%;box-sizing:border-box}
+.cpsec.cpcol{overflow-x:clip;padding:0}
+.cpsec-toggle{display:flex;align-items:center;gap:8px;width:100%;min-width:0;box-sizing:border-box;border:0;border-bottom:2px solid transparent;background:transparent;padding:12px 14px;margin:0;font:inherit;text-align:left;cursor:pointer;color:#111;flex-wrap:nowrap}
+.cpsec.is-open>.cpsec-toggle{border-bottom-color:#FFC300}
+.cpsec-toggle .cpsec-t{margin:0;font-size:16px;font-weight:800;min-width:0;overflow-wrap:anywhere;flex:0 1 auto}
+.cpsec-toggle .sc-count{flex:0 0 auto}
+.cpsec-chev{margin-left:auto;flex:0 0 auto;font-size:16px;line-height:1;color:#6b7280;transition:transform .15s}
+.cpsec.is-open>.cpsec-toggle .cpsec-chev{transform:rotate(180deg);color:#111}
+.cpsec-toggle:focus-visible{outline:2px solid #FFC300;outline-offset:-2px}
+.cpsec>.cpsec-s{padding:0 14px 10px;margin:-4px 0 0;overflow-wrap:anywhere}
+.cpsec>.cpsec-b{padding:4px 14px 14px}
+.cpsec>.cpsec-b[hidden],.cpsec>.cpsec-s[hidden]{display:none!important}
+.cp-notes-inner{display:block;margin:0}
+.cpsec .cpsec-h{border-bottom:0}
+.cpl-subh{font-weight:800;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#374151;margin:4px 0 6px}
+.cpl-subh-main{color:#111}
+.cpl-main-list{margin-bottom:12px}
+.cpl-main-list .cpl{border-left-color:#FFC300;border-left-width:6px}
+.cpl-mainchip{background:#111;color:#FFC300;font-weight:800}
+.cf-controls{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:4px 0 10px;min-width:0}
+.cf-sort{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cf-filter{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;max-width:100%}
+.cf-filter select{max-width:100%;min-width:0}
+.cf-loc{margin-top:3px}
+.cf-locbadge{font-size:11px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.cf-noloc{opacity:.75}
+.cf-group{margin-bottom:10px;min-width:0}
+.cf-group-h{display:flex;align-items:center;gap:6px;font-weight:800;font-size:13px;padding:4px 0;border-bottom:1px solid var(--line);margin-bottom:4px;overflow-wrap:anywhere}
+/* 40.21: main location read-only address + schedule list phone */
+.cpl-ro-addr{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:6px 0 8px;min-width:0}
+.cpl-ro-addr .cpl-lab-t{font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.02em}
+.cpl-ro-addr .cpl-ro-val{font-weight:600;overflow-wrap:anywhere}
+.tlist .jtel-row{margin-top:2px;min-width:0}
+.tlist .jtel-row a.jtel{font-size:14px;white-space:nowrap}

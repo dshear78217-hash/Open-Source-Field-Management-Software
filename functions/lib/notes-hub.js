@@ -67,6 +67,24 @@ export async function customerAllNotes(env, actor, { id, kind, limit }) {
       body: n.body, flagged: !!n.flagged, author: n.created_by || null, at: n.created_at, edited_at: n.edited_at || null, edited_by: n.edited_by || null,
       can_manage: canManageNote(actor, n), location: n.location_label || null, source };
   }).filter(x => !(tech && x.kind === 'invoice'));
+  // CB-121: the note printed on an invoice (documents.notes, "Service notes") is an invoice note too.
+  // Include it unless the same text is already filed as a notes-table invoice note on that invoice.
+  if (!tech) {
+    const norm = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const filed = new Set(rows.filter(n => n.type === 'invoice' && n.document_id).map(n => n.document_id + '|' + norm(n.body)));
+    const docs = await all(env, `SELECT d.id, d.number, d.job_id, d.notes, d.issue_date, d.created_at, d.created_by, d.status, j.job_number
+      FROM documents d LEFT JOIN jobs j ON j.id=d.job_id
+      WHERE d.customer_id=? AND d.kind='invoice' AND d.notes IS NOT NULL AND trim(d.notes)<>'' AND d.status<>'void'`, id);
+    for (const d of docs) {
+      const body = String(d.notes).trim();
+      if (filed.has(d.id + '|' + norm(body))) continue;
+      items.push({ id: 'doc-' + d.id, kind: 'invoice', note_type: 'invoice', type_label: 'Invoice note', body, flagged: false,
+        author: d.created_by || null, at: d.issue_date ? d.issue_date + 'T12:00:00Z' : d.created_at, edited_at: null, edited_by: null,
+        can_manage: false, from_document: true, invoice_date: d.issue_date || String(d.created_at || '').slice(0, 10) || null, location: null,
+        source: { label: `Invoice ${d.number}`, document_id: d.id, job_id: d.job_id || null, job_no: d.job_id ? jobNo(d) : null } });
+    }
+    items.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  }
   for (const x of items) counts[x.kind]++;
   if (kind && NOTE_KINDS.includes(kind)) items = items.filter(x => x.kind === kind);
   return { customer_id: id, count: items.length, counts, items: items.slice(0, Math.min(+limit || 300, 600)) };

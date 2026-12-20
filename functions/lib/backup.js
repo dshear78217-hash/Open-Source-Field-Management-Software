@@ -53,7 +53,7 @@ export async function buildBackup(env, actor, ctx) {
   files.unshift(['manifest.json', JSON.stringify(manifest, null, 2)], ['data.json', JSON.stringify({ schema_version, app_version: APP_VERSION, tables: dump })],
     ['README.txt', `${BRAND_TITLE} full backup\r\nExported ${az} Arizona time by ${actorLabel(actor)}.\r\ncsv/ has one file per table (open in Excel). data.json is the full dump for restoring. manifest.json lists row counts.\r\nPassword hashes, session tokens and API keys are not included.\r\n`]);
   await audit(env, actor, ctx, 'backup.download', 'backup', null, { tables: Object.keys(counts).length, rows: Object.values(counts).reduce((a, b) => a + b, 0) });
-  return { __raw: { body: zipStore(files), contentType: 'application/zip', filename: `code-plus-fsm-backup-${stamp}.zip` } };
+  return { __raw: { body: zipStore(files), contentType: 'application/zip', filename: `fsm-backup-${stamp}.zip` } };
 }
 
 // Minimal ZIP writer (stored, no compression) — no dependencies, works in Workers.

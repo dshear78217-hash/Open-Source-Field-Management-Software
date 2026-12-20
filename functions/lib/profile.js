@@ -91,8 +91,8 @@ export async function getProfile(env, actor, { id }) {
     for (const d of managedOpen) managedBal += money.get(d.id)?.balance || 0;
     Object.assign(out, { balance_owed: Math.round(bal * 100) / 100, billed_through_pm_balance: Math.round(managedBal * 100) / 100, lifetime_value: Math.round(pay.s * 100) / 100, payments_count: pay.n, unpaid_invoices: docs.map(d => d.number) });
   }
-  out.attachments = await all(env, `SELECT p.id,p.job_id,p.filename,p.content_type,p.size,p.at,p.kind,p.note,p.uploaded_by,j.job_number job_no
-    FROM job_photos p JOIN jobs j ON j.id=p.job_id WHERE j.customer_id=? ORDER BY p.at DESC, p.id DESC`, id);
+  // Same set the Files & photos panel shows (files table + older job_photos), so profile counts match.
+  out.attachments = (await listFiles(env, actor, { customer_id: id }).catch(() => ({ items: [] }))).items || [];
   out.history = await entityHistory(env, 'customer', id);
   return out;
 }

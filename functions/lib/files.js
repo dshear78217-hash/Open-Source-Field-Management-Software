@@ -42,9 +42,18 @@ export function checkType(content_type, filename, strict) {
 export function publicFile(r) {
   return { id: r.id, source: 'files', url: `/api/files/${r.id}`, wex_id: r.wex_id || null, filename: r.filename, content_type: r.content_type, size: r.size, kind: r.kind, note: r.note,
     customer_id: r.customer_id ?? null, location_id: r.location_id ?? null, job_id: r.job_id ?? null, equipment_id: r.equipment_id ?? null, document_id: r.document_id ?? null,
-    job_no: r.job_number || '', uploaded_by: r.uploaded_by, at: r.at, stored: !!(r.r2_key || r.chunks) };
+    job_no: r.job_number || '', uploaded_by: r.uploaded_by, at: r.at, stored: !!(r.r2_key || r.chunks), customer_visible: !!r.customer_visible };
 }
-const SEL = 'id,wex_id,customer_id,location_id,job_id,equipment_id,document_id,filename,content_type,size,kind,note,r2_key,chunks,job_number,uploaded_by,at';
+const SEL = 'id,wex_id,customer_id,location_id,job_id,equipment_id,document_id,filename,content_type,size,kind,note,r2_key,chunks,job_number,uploaded_by,at,customer_visible';
+
+/** Optional opt-in flag from customer_visible (or alias include_with_invoice). undefined = not sent. */
+export function visibleFlag(a) {
+  const v = a?.customer_visible !== undefined ? a.customer_visible : a?.include_with_invoice;
+  if (v === undefined || v === null || v === '') return undefined;
+  if (v === true || v === 1 || /^(true|1|yes|on)$/i.test(String(v))) return 1;
+  if (v === false || v === 0 || /^(false|0|no|off)$/i.test(String(v))) return 0;
+  throw err('customer_visible must be true or false', 400);
+}
 
 async function putBytes(env, id, bytes, ctype, filename) {
   if (env.PHOTOS) {
@@ -91,18 +100,26 @@ export async function addFile(env, actor, a, ctx, { strict = false, source = nul
   let dup = wex_id ? await one(env, `SELECT ${SEL} FROM files WHERE wex_id=?`, wex_id) : null;
   if (!dup) dup = await one(env, `SELECT ${SEL} FROM files WHERE sha256=? AND filename=? AND coalesce(customer_id,0)=? AND coalesce(job_id,0)=? AND coalesce(location_id,0)=? AND coalesce(equipment_id,0)=? AND coalesce(document_id,0)=?`,
     hash, filename, L.customer_id || 0, L.job_id || 0, L.location_id || 0, L.equipment_id || 0, L.document_id || 0);
-  if (dup) return { ...publicFile(dup), duplicate: true };
+  const wantVisible = visibleFlag(a);
+  if (dup) {
+    if (wantVisible !== undefined && (dup.customer_visible ? 1 : 0) !== wantVisible) {
+      await env.DB.prepare('UPDATE files SET customer_visible=? WHERE id=?').bind(wantVisible, dup.id).run();
+      await audit(env, actor, ctx, 'attachment.customer_visible', 'attachment', dup.id, { file_id: dup.id, filename: dup.filename, document_id: dup.document_id ?? null, customer_visible: !!wantVisible });
+      dup = await one(env, `SELECT ${SEL} FROM files WHERE id=?`, dup.id);
+    }
+    return { ...publicFile(dup), duplicate: true };
+  }
   if (!env.PHOTOS) {
     const L = limitsFor(env), used = (await one(env, 'SELECT coalesce(sum(size),0) b FROM files WHERE r2_key IS NULL AND chunks>0')).b;
     if (used + bytes.byteLength > L.total_bytes) throw err(`File storage in the database is full (${Math.round(used / 1048576)} MB of ${Math.round(L.total_bytes / 1048576)} MB). Enable R2 storage or delete old files.`, 507);
   }
   const uploader = a.uploaded_by || actorLabel(actor);
-  const r = await env.DB.prepare('INSERT INTO files (wex_id,customer_id,location_id,job_id,equipment_id,document_id,filename,content_type,size,kind,note,sha256,job_number,uploaded_by,user_id,source,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\'))) RETURNING id')
-    .bind(wex_id, L.customer_id, L.location_id, L.job_id, L.equipment_id, L.document_id, filename, ctype, bytes.byteLength, kind, a.note ? String(a.note).slice(0, 500) : null, hash, job ? job.job_number : null, uploader, actor.type === 'user' ? actor.id : null, source || a.source || null, a.at || null).first();
+  const r = await env.DB.prepare('INSERT INTO files (wex_id,customer_id,location_id,job_id,equipment_id,document_id,filename,content_type,size,kind,note,sha256,job_number,uploaded_by,user_id,source,at,customer_visible) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,strftime(\'%Y-%m-%dT%H:%M:%SZ\',\'now\')),?) RETURNING id')
+    .bind(wex_id, L.customer_id, L.location_id, L.job_id, L.equipment_id, L.document_id, filename, ctype, bytes.byteLength, kind, a.note ? String(a.note).slice(0, 500) : null, hash, job ? job.job_number : null, uploader, actor.type === 'user' ? actor.id : null, source || a.source || null, a.at || null, wantVisible ?? 0).first();
   try { await putBytes(env, r.id, bytes, ctype, filename); }
   catch (e) { await env.DB.prepare('DELETE FROM file_chunks WHERE file_id=?').bind(r.id).run(); await env.DB.prepare('DELETE FROM files WHERE id=?').bind(r.id).run(); throw err('Could not store the file: ' + (e.message || e), 500); }
   await audit(env, actor, ctx, 'attachment.create', job ? 'job' : 'customer', job ? job.id : L.customer_id,
-    { number: job?.job_number, file_id: r.id, filename, content_type: ctype, size: bytes.byteLength, links: Object.fromEntries(Object.entries(L).filter(([, v]) => v)), wex_id });
+    { number: job?.job_number, file_id: r.id, filename, content_type: ctype, size: bytes.byteLength, links: Object.fromEntries(Object.entries(L).filter(([, v]) => v)), wex_id, customer_visible: !!(wantVisible ?? 0) });
   const row = await one(env, `SELECT ${SEL} FROM files WHERE id=?`, r.id);
   return publicFile(row);
 }
@@ -124,7 +141,7 @@ export async function addFileFromJson(env, actor, a, ctx) {
   if (!a.data_base64) throw err('data_base64 is required (or send multipart to POST /api/files)', 400);
   const links = await linksFromBody(env, a);
   const bytes = decodeBase64(a.data_base64);
-  return addFile(env, actor, { ...links, filename: a.filename, content_type: a.content_type, bytes, kind: a.kind, note: a.note, wex_id: a.wex_id }, ctx, { strict: true });
+  return addFile(env, actor, { ...links, filename: a.filename, content_type: a.content_type, bytes, kind: a.kind, note: a.note, wex_id: a.wex_id, customer_visible: a.customer_visible, include_with_invoice: a.include_with_invoice }, ctx, { strict: true });
 }
 
 export async function listFiles(env, actor, q = {}) {
@@ -170,4 +187,57 @@ export async function getFileBytes(env, actor, { id }) {
   }
   if (!body) throw err('File bytes are not stored (metadata only)', 404);
   return { row: f, body, contentType: f.content_type || 'application/octet-stream', filename: f.filename };
+}
+
+/** Toggle "Include with customer invoice" on an existing file. Office admins, or agent keys with invoice or schedule scope. */
+export async function setFileCustomerVisible(env, actor, a, ctx) {
+  const okActor = actor.type === 'agent' ? (can(actor, 'invoice') || can(actor, 'schedule')) : (actor.type === 'user' && actor.role === 'admin');
+  if (!okActor) throw err(actor.type === 'agent' ? 'This API key needs the "invoice" or "schedule" scope to change invoice attachments' : 'Only the office can change invoice attachments', 403);
+  const id = Number(a.id);
+  if (!Number.isInteger(id) || id <= 0) throw err('file id must be a positive integer', 400);
+  const v = visibleFlag(a);
+  if (v === undefined) throw err('customer_visible (true or false) is required', 400);
+  const f = await one(env, `SELECT ${SEL} FROM files WHERE id=?`, id);
+  if (!f) throw err('File not found', 404);
+  if ((f.customer_visible ? 1 : 0) !== v) {
+    await env.DB.prepare('UPDATE files SET customer_visible=? WHERE id=?').bind(v, id).run();
+    await audit(env, actor, ctx, 'attachment.customer_visible', 'attachment', id, { file_id: id, filename: f.filename, document_id: f.document_id ?? null, from: !!f.customer_visible, customer_visible: !!v });
+  }
+  const row = await one(env, `SELECT ${SEL} FROM files WHERE id=?`, id);
+  const out = publicFile(row);
+  if (v && !row.document_id) out.warning = 'This file is not linked to an invoice/proposal (document_id), so it will not appear on any customer invoice until it is linked to one.';
+  return out;
+}
+
+/** Files a customer may see on one document: linked to it AND opted in. */
+export async function customerVisibleFiles(env, documentId) {
+  if (!documentId) return [];
+  return all(env, 'SELECT id, filename, content_type, size, kind, note FROM files WHERE document_id=? AND customer_visible=1 ORDER BY at, id', documentId);
+}
+
+/**
+ * Public, token-scoped file bytes. Served only when ALL hold:
+ *  (a) token is a valid, unexpired, unrevoked view token of a non-void document,
+ *  (b) the file is linked to that token's document (files.document_id),
+ *  (c) files.customer_visible = 1.
+ * Anything else -> null (caller returns 404).
+ */
+export async function getPublicDocumentFile(env, token, fileId) {
+  const { resolvePublicDocumentId } = await import('./invoice-email.js');
+  const docId = await resolvePublicDocumentId(env, token);
+  if (!docId) return null;
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const f = await one(env, 'SELECT * FROM files WHERE id=? AND document_id=? AND customer_visible=1', id, docId);
+  if (!f) return null;
+  let body = null;
+  if (f.r2_key && env.PHOTOS) { const obj = await env.PHOTOS.get(f.r2_key); if (obj) body = obj.body; }
+  if (!body && f.chunks) {
+    const rows = await all(env, 'SELECT data FROM file_chunks WHERE file_id=? ORDER BY seq', id);
+    const out = new Uint8Array(rows.reduce((n, r) => n + (r.data.byteLength ?? r.data.length), 0)); let o = 0;
+    for (const r of rows) { const d = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : Uint8Array.from(r.data); out.set(d, o); o += d.length; }
+    body = out;
+  }
+  if (!body) return null;
+  return { body, contentType: f.content_type || 'application/octet-stream', filename: f.filename };
 }
