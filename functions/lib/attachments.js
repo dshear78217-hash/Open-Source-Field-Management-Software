@@ -1,5 +1,5 @@
 // Job file attachments (photos, PDFs, office docs). Bytes live in R2 when PHOTOS is bound, otherwise in job_photos.data.
-import { must, err, audit, one, all, actorLabel } from './core.js';
+import { must, err, audit, one, all, actorLabel, techAssignedToJob } from './core.js';
 import { jobNo } from './numbers.js';
 import { addFile, listFiles } from './files.js';   // circular, used only at call time
 
@@ -48,7 +48,7 @@ export async function listJobAttachments(env, actor, { job_id }) {
   if (!j) throw err('Job not found', 404);
   if (actor.type === 'user' && actor.role === 'tech' && j.tech_id !== actor.id) {
     const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', job_id, actor.id);
-    if (!jt) throw err('Not your job', 403);
+    if (!jt && !(await techAssignedToJob(env, actor, j.id))) throw err('Not your job', 403);
   }
   const l = await listFiles(env, actor, { job_id });
   return { job_id: j.id, job_no: jobNo(j), items: l.items.map(i => ({ ...i, job_no: i.job_no || j.job_number })) };
@@ -61,13 +61,11 @@ export async function listCustomerAttachments(env, actor, { customer_id }) {
 }
 
 export async function addJobAttachment(env, actor, { job_id, filename, content_type, bytes, size, kind, note }, ctx) {
-  must(actor, 'schedule');
+  // Techs may attach files to their own jobs (assignment checked below); everyone else needs the schedule scope / office role.
+  if (!(actor.type === 'user' && actor.role === 'tech')) must(actor, 'schedule');
   const j = await one(env, 'SELECT id, job_number, customer_id, tech_id FROM jobs WHERE id=?', job_id);
   if (!j) throw err('Job not found', 404);
-  if (actor.type === 'user' && actor.role === 'tech' && j.tech_id !== actor.id) {
-    const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', job_id, actor.id);
-    if (!jt) throw err('Not your job', 403);
-  }
+  if (actor.type === 'user' && actor.role === 'tech' && !(await techAssignedToJob(env, actor, j.id))) throw err('Not your job', 403);
   const knd = ['photo', 'nameplate', 'part', 'attachment', 'pdf'].includes(kind) ? kind : undefined;
   const f = await addFile(env, actor, { job_id, filename, content_type, bytes: bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes, kind: knd, note }, ctx, { strict: false });
   return { ...f, job_no: j.job_number };
@@ -77,7 +75,7 @@ export async function getAttachmentBytes(env, actor, { job_id, id }) {
   must(actor, 'read');
   const p = await one(env, `SELECT p.*, j.tech_id, j.job_number FROM job_photos p JOIN jobs j ON j.id=p.job_id WHERE p.id=? AND p.job_id=?`, id, job_id);
   if (!p) throw err('Attachment not found', 404);
-  if (actor.type === 'user' && actor.role === 'tech' && p.tech_id !== actor.id) throw err('Not your job', 403);
+  if (actor.type === 'user' && actor.role === 'tech' && p.tech_id !== actor.id && !(await techAssignedToJob(env, actor, +job_id))) throw err('Not your job', 403);
   let body = null;
   if (env.PHOTOS && p.r2_key) {
     const obj = await env.PHOTOS.get(p.r2_key);

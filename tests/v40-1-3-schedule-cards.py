@@ -28,9 +28,9 @@ tech_id = next((t['id'] for t in (techs or []) if t.get('on_schedule')), (techs[
 check('has a tech', bool(tech_id), True)
 
 st, pm = call('POST', '/customers', {
-    'name': 'Summit Residential', 'customer_type': 'property_manager',
+    'name': 'Demo Residential', 'customer_type': 'property_manager',
     'address': '100 N Office St', 'city': 'Tucson', 'zip': '85701',
-    'phone': '5205550199', 'force_duplicate': True,
+    'phone': '5555550199', 'force_duplicate': True,
 })
 check('create PM customer', st in (200, 201), True)
 cid = pm['id']
@@ -48,12 +48,12 @@ st, job = call('POST', '/jobs', {
 })
 check('create named-location job', st in (200, 201), True)
 check('job payload has location_label', job.get('location_label'), 'Demo Ridge')
-check('job customer is the PM', job.get('customer'), 'Summit Residential')
+check('job customer is the PM', job.get('customer'), 'Demo Residential')
 
 st, bare = call('POST', '/customers', {
     'name': 'Jane Homeowner', 'customer_type': 'residential',
     'address': '12 W Oak St', 'city': 'Tucson', 'zip': '85705',
-    'phone': '5205550188', 'force_duplicate': True,
+    'phone': '5555550188', 'force_duplicate': True,
 })
 check('create residential customer', st in (200, 201), True)
 bid = bare['id']

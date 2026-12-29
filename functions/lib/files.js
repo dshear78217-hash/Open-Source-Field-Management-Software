@@ -1,6 +1,6 @@
 // Files (photos, PDFs) linked to a customer, location, job, equipment unit and/or document.
 // Bytes live in R2 when the PHOTOS binding exists; otherwise in D1 as file_chunks (a D1 row is capped at 2 MB, so files are cut into pieces).
-import { must, can, err, audit, one, all, actorLabel } from './core.js';
+import { must, can, err, audit, one, all, actorLabel, techAssignedToJob } from './core.js';
 import { jobNo } from './numbers.js';
 import { ALL_TYPES, IMAGE_TYPES, allowedType, extOf } from './attachments.js';
 
@@ -84,8 +84,11 @@ export async function resolveLinks(env, a) {
 
 /** Store one file. Returns { ...publicFile, duplicate? }. Idempotent on wex_id, else on (links + filename + sha256). */
 export async function addFile(env, actor, a, ctx, { strict = false, source = null } = {}) {
-  const canWrite = actor.type === 'wex-import' || can(actor, 'schedule') || can(actor, 'import');
+  const isTech = actor.type === 'user' && actor.role === 'tech';
+  const canWrite = actor.type === 'wex-import' || isTech || can(actor, 'schedule') || can(actor, 'import');
   if (!canWrite) throw err(actor.type === 'agent' ? 'This API key needs the "import" or "schedule" scope to upload files' : 'Not allowed for your role', 403);
+  const wantVisible = visibleFlag(a);
+  if (wantVisible !== undefined && !canSetFileVisibility(actor)) throw err(actor.type === 'agent' ? 'Only the office (or an API key with the "import" scope) can set customer_visible' : 'Only the office can set customer_visible', 403);
   const bytes = a.bytes;
   if (!bytes || !bytes.byteLength) throw err('The file is empty', 400);
   const filename = String(a.filename || 'file').replace(/[^\w.\- ]/g, '_').slice(0, 80) || 'file';
@@ -93,21 +96,21 @@ export async function addFile(env, actor, a, ctx, { strict = false, source = nul
   const cap = maxFor(env, ctype);
   if (bytes.byteLength > cap) throw err(`File is too large: ${(bytes.byteLength / 1024).toFixed(0)} KB, the limit for ${IMAGE_TYPES[ctype] ? 'photos' : ctype === 'application/pdf' ? 'PDFs' : 'this file type'} is ${(cap / 1024).toFixed(0)} KB while files are stored in the database${IMAGE_TYPES[ctype] ? ' (shrink the photo, about 300 KB is plenty)' : ''}`, 413);
   const { L, job } = await resolveLinks(env, a);
-  if (job && actor.type === 'user' && actor.role === 'tech' && job.tech_id !== actor.id) throw err('Not your job', 403);
+  if (isTech) {
+    if (!job) throw err('Techs can only upload files to a job they are assigned to', 403);
+    if (!(await techAssignedToJob(env, actor, job.id))) throw err('Not your job', 403);
+  }
   const kind = FILE_KINDS.includes(a.kind) ? a.kind : (IMAGE_TYPES[ctype] ? 'photo' : (ctype === 'application/pdf' ? 'pdf' : 'attachment'));
   const wex_id = a.wex_id ? String(a.wex_id) : null;
   const hash = await sha256(bytes);
   let dup = wex_id ? await one(env, `SELECT ${SEL} FROM files WHERE wex_id=?`, wex_id) : null;
   if (!dup) dup = await one(env, `SELECT ${SEL} FROM files WHERE sha256=? AND filename=? AND coalesce(customer_id,0)=? AND coalesce(job_id,0)=? AND coalesce(location_id,0)=? AND coalesce(equipment_id,0)=? AND coalesce(document_id,0)=?`,
     hash, filename, L.customer_id || 0, L.job_id || 0, L.location_id || 0, L.equipment_id || 0, L.document_id || 0);
-  const wantVisible = visibleFlag(a);
   if (dup) {
-    if (wantVisible !== undefined && (dup.customer_visible ? 1 : 0) !== wantVisible) {
-      await env.DB.prepare('UPDATE files SET customer_visible=? WHERE id=?').bind(wantVisible, dup.id).run();
-      await audit(env, actor, ctx, 'attachment.customer_visible', 'attachment', dup.id, { file_id: dup.id, filename: dup.filename, document_id: dup.document_id ?? null, customer_visible: !!wantVisible });
-      dup = await one(env, `SELECT ${SEL} FROM files WHERE id=?`, dup.id);
-    }
-    return { ...publicFile(dup), duplicate: true };
+    // A repeat upload never changes the existing file's customer visibility; use PATCH /api/v1/files/{id} (office only).
+    const out = { ...publicFile(dup), duplicate: true };
+    if (wantVisible !== undefined && (dup.customer_visible ? 1 : 0) !== wantVisible) out.warning = 'This file was already uploaded; its customer_visible setting was not changed. The office can change it with PATCH /files/{id}.';
+    return out;
   }
   if (!env.PHOTOS) {
     const L = limitsFor(env), used = (await one(env, 'SELECT coalesce(sum(size),0) b FROM files WHERE r2_key IS NULL AND chunks>0')).b;
@@ -152,7 +155,7 @@ export async function listFiles(env, actor, q = {}) {
   if (q.job_id && actor.type === 'user' && actor.role === 'tech') {
     const j = await one(env, 'SELECT tech_id FROM jobs WHERE id=?', +q.job_id); if (!j) throw err('Job not found', 404);
     const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', +q.job_id, actor.id);
-    if (j.tech_id !== actor.id && !jt) throw err('Not your job', 403);
+    if (j.tech_id !== actor.id && !jt && !(await techAssignedToJob(env, actor, +q.job_id))) throw err('Not your job', 403);
   }
   const rows = await all(env, `SELECT ${SEL} FROM files WHERE ${where.join(' AND ')} ORDER BY at DESC, id DESC LIMIT 500`, ...args);
   const items = rows.map(publicFile);
@@ -175,7 +178,7 @@ export async function getFileBytes(env, actor, { id }) {
   if (f.job_id && actor.type === 'user' && actor.role === 'tech') {
     const j = await one(env, 'SELECT tech_id FROM jobs WHERE id=?', f.job_id);
     const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', f.job_id, actor.id);
-    if (j?.tech_id !== actor.id && !jt) throw err('Not your job', 403);
+    if (j?.tech_id !== actor.id && !jt && !(j && await techAssignedToJob(env, actor, +f.job_id))) throw err('Not your job', 403);
   }
   let body = null;
   if (f.r2_key && env.PHOTOS) { const obj = await env.PHOTOS.get(f.r2_key); if (obj) body = obj.body; }
@@ -189,10 +192,13 @@ export async function getFileBytes(env, actor, { id }) {
   return { row: f, body, contentType: f.content_type || 'application/octet-stream', filename: f.filename };
 }
 
-/** Toggle "Include with customer invoice" on an existing file. Office admins, or agent keys with invoice or schedule scope. */
+/** Who may change whether a file is shown on the customer invoice: office admins, or agent keys with the import scope. */
+export const canSetFileVisibility = actor => !!actor && ((actor.type === 'user' && actor.role === 'admin') || (actor.type === 'agent' && Array.isArray(actor.scopes) && actor.scopes.includes('import')));
+
+/** Toggle "Include with customer invoice" on an existing file. Office admins, or agent keys with the import scope. */
 export async function setFileCustomerVisible(env, actor, a, ctx) {
-  const okActor = actor.type === 'agent' ? (can(actor, 'invoice') || can(actor, 'schedule')) : (actor.type === 'user' && actor.role === 'admin');
-  if (!okActor) throw err(actor.type === 'agent' ? 'This API key needs the "invoice" or "schedule" scope to change invoice attachments' : 'Only the office can change invoice attachments', 403);
+  const okActor = canSetFileVisibility(actor);
+  if (!okActor) throw err(actor.type === 'agent' ? 'This API key needs the "import" scope to change invoice attachments' : 'Only the office can change invoice attachments', 403);
   const id = Number(a.id);
   if (!Number.isInteger(id) || id <= 0) throw err('file id must be a positive integer', 400);
   const v = visibleFlag(a);

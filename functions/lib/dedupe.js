@@ -172,24 +172,61 @@ const STREET = { street: 'st', st: 'st', avenue: 'ave', ave: 'ave', road: 'rd', 
 export const normName = s => String(s ?? '').toLowerCase().replace(/\b(llc|inc|incorporated|corp|corporation|co|company|ltd|the)\b\.?/g, ' ').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
 export const normAddr = s => String(s ?? '').toLowerCase().replace(/[#.,]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').map(w => STREET[w] || w).filter(Boolean).join(' ');
 export const normPhone = s => { const d = String(s ?? '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
-/** Customers that look like the candidate: same phone or email, or same normalised name + address. */
-export async function findCustomerDuplicates(env, cand, { excludeId, limit = 5 } = {}) {
+const CUSTOMER_DUP_SQL = `SELECT c.id,c.name,c.phone,c.email,c.wex_id,l.address || CASE WHEN coalesce(l.unit,'') <> '' THEN ', ' || l.unit ELSE '' END AS address, l.zip FROM customers c LEFT JOIN locations l ON l.customer_id=c.id`;
+/**
+ * Load every customer/location row ONCE and pre-normalise it, with hash maps keyed by normalised phone, email, name and address.
+ * Reuse the returned index for many candidates (e.g. every customer in one WEX import call) so each lookup only visits
+ * rows that share a key with the candidate instead of re-normalising the whole table per candidate.
+ * The rows keep the query's natural order, which is the order the original full scan saw them in.
+ */
+export async function buildCustomerDuplicateIndex(env) {
+  const rows = await all(env, CUSTOMER_DUP_SQL);
+  const n = rows.length;
+  const ids = new Array(n), phones = new Array(n), emails = new Array(n), names = new Array(n), firsts = new Array(n), addrs = new Array(n), hasAddr = new Array(n);
+  const byPhone = new Map(), byEmail = new Map(), byName = new Map(), byAddr = new Map();
+  const push = (m, k, i) => { const a = m.get(k); if (a) a.push(i); else m.set(k, [i]); };
+  for (let i = 0; i < n; i++) {
+    const r = rows[i];
+    ids[i] = r.id;
+    const ph = normPhone(r.phone); phones[i] = ph; if (ph) push(byPhone, ph, i);
+    const em = String(r.email || '').toLowerCase(); emails[i] = em; if (em) push(byEmail, em, i);
+    const nm = normName(r.name); names[i] = nm; firsts[i] = nm.split(' ')[0]; if (nm) push(byName, nm, i);
+    hasAddr[i] = !!r.address;
+    const ad = r.address ? normAddr(r.address) : ''; addrs[i] = ad; if (r.address) push(byAddr, ad, i);
+  }
+  return { rows, n, ids, phones, emails, names, firsts, addrs, hasAddr, byPhone, byEmail, byName, byAddr };
+}
+/** Same rules and output as the original scan, evaluated only on rows that share a phone, email, name or address key with the candidate. */
+export function findCustomerDuplicatesInIndex(ix, cand, { excludeId, limit = 5 } = {}) {
   const ph = normPhone(cand.phone), em = String(cand.email ?? '').trim().toLowerCase(), nm = normName(cand.name), ad = normAddr(cand.address);
-  const rows = await all(env, `SELECT c.id,c.name,c.phone,c.email,c.wex_id,l.address || CASE WHEN coalesce(l.unit,'') <> '' THEN ', ' || l.unit ELSE '' END AS address, l.zip FROM customers c LEFT JOIN locations l ON l.customer_id=c.id`);
+  const hits = new Set();
+  const take = list => { if (list) for (const i of list) hits.add(i); };
+  if (ph) take(ix.byPhone.get(ph));
+  if (em) take(ix.byEmail.get(em));
+  if (nm) take(ix.byName.get(nm));
+  if (nm && ad) take(ix.byAddr.get(ad));
+  const order = [...hits].sort((a, b) => a - b);
   const seen = new Map();
-  for (const r of rows) {
-    if (excludeId && r.id === excludeId) continue;
+  for (const i of order) {
+    if (excludeId && ix.ids[i] === excludeId) continue;
     const why = [];
-    if (ph && normPhone(r.phone) === ph) why.push('same phone');
-    if (em && String(r.email || '').toLowerCase() === em) why.push('same email');
-    if (nm && normName(r.name) === nm && (!ad || !r.address || normAddr(r.address) === ad)) why.push(ad && r.address ? 'same name and address' : 'same name');
-    else if (nm && ad && r.address && normAddr(r.address) === ad && normName(r.name).split(' ')[0] === nm.split(' ')[0]) why.push('same address, similar name');
+    if (ph && ix.phones[i] === ph) why.push('same phone');
+    if (em && ix.emails[i] === em) why.push('same email');
+    const rAddr = ix.hasAddr[i];
+    if (nm && ix.names[i] === nm && (!ad || !rAddr || ix.addrs[i] === ad)) why.push(ad && rAddr ? 'same name and address' : 'same name');
+    else if (nm && ad && rAddr && ix.addrs[i] === ad && ix.firsts[i] === nm.split(' ')[0]) why.push('same address, similar name');
     if (!why.length) continue;
+    const r = ix.rows[i];
     const x = seen.get(r.id) || { id: r.id, name: r.name, phone: r.phone, email: r.email, address: r.address || null, wex_id: r.wex_id || null, reasons: [] };
     for (const w of why) if (!x.reasons.includes(w)) x.reasons.push(w);
     seen.set(r.id, x);
   }
   return [...seen.values()].sort((a, b) => b.reasons.length - a.reasons.length).slice(0, limit);
+}
+/** Customers that look like the candidate: same phone or email, or same normalised name + address. Pass { index } to reuse an index built once. */
+export async function findCustomerDuplicates(env, cand, { excludeId, limit = 5, index } = {}) {
+  const ix = index || await buildCustomerDuplicateIndex(env);
+  return findCustomerDuplicatesInIndex(ix, cand, { excludeId, limit });
 }
 /** Review screen for existing customers: same phone/email or same normalised name + address. Listing only, merging customers stays a manual office decision. */
 export async function customerDuplicateGroups(env, actor) {

@@ -31,7 +31,7 @@ def bykey(rows, k): return next((r for r in rows if r['key'] == k), None)
 st, users = call('GET', '/users')
 techs = [u for u in users if u.get('role') == 'tech' and u.get('on_schedule')] or users
 tech, tech2 = techs[0], (techs[1] if len(techs) > 1 else techs[0])
-st, cust = call('POST', '/customers', {'name': 'Visit Types LLC', 'phone': '5205550477', 'force_duplicate': True,
+st, cust = call('POST', '/customers', {'name': 'Visit Types LLC', 'phone': '5555550477', 'force_duplicate': True,
                                       'address': '9 Type St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
 cid = cust['id']
 
@@ -130,7 +130,7 @@ check('reset Install restores the default on both kinds',
       (200, True, True, inst_j['color'], inst_j['color']))
 
 # import: first visit inherits job type; later omitted type = callback; blank does not overwrite
-C = {'wex_id': 'VT-C-1', 'name': 'Type Import Customer', 'phone': '5205550476',
+C = {'wex_id': 'VT-C-1', 'name': 'Type Import Customer', 'phone': '5555550476',
      'locations': [{'wex_id': 'VT-L-1', 'address': '12 Type Ave', 'city': 'Tucson', 'zip': '85701'}]}
 def imp(jobs, **kw): return call('POST', '/import/wex', {'customers': [C], 'jobs': jobs, **kw})
 base = {'wex_id': 'VT-J-1', 'customer_wex_id': 'VT-C-1', 'location_wex_id': 'VT-L-1', 'type': 'install', 'label': 'INSTALL',

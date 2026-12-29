@@ -54,7 +54,7 @@ check "cookie is Secure over https (local http omits it so curl/dev work)" "$(cd
 check "cookie is SameSite=Lax" "$(echo "$COOKIE" | grep -ci 'samesite=lax')" 1
 check "cookie has a max-age" "$(echo "$COOKIE" | grep -ci 'max-age=')" 1
 check "cookie doesn't contain the password" "$(echo "$COOKIE" | grep -c "$PW")" 0
-check "cookie name is cpfsm_session" "$(echo "$COOKIE" | grep -ci 'cpfsm_session=')" 1
+check "cookie name is fsm_session" "$(echo "$COOKIE" | grep -ci 'fsm_session=')" 1
 CV=$(echo "$COOKIE" | sed 's/^[Ss]et-[Cc]ookie: //; s/;.*//')
 S="Cookie: $CV"
 check "signed in: /me is a real user, not read-only" "$(curl -s -H "$S" $A/me | j 'd["auth"]+"|"+str(d["read_only"])+"|"+d["role"]')" "session|False|admin"
@@ -63,7 +63,7 @@ check "signed in: agents list allowed" "$(code -H "$S" $A/agents)" 200
 check "signed in: money allowed" "$(code -H "$S" $A/money/summary)" 200
 check "signed in: users allowed" "$(code -H "$S" $A/users)" 200
 check "tampered cookie rejected (401, not a fallback user)" "$(code -H "Cookie: ${CV%?}X" $A/me)" 401
-check "garbage cookie = 401" "$(code -H 'Cookie: cpfsm_session=abc.def' $A/me)" 401
+check "garbage cookie = 401" "$(code -H 'Cookie: fsm_session=abc.def' $A/me)" 401
 check "audit records the signed-in actor" "$(curl -s -H "$S" "$A/audit?limit=20" | j '[a for a in d["rows"] if a["action"]=="note.add" or a["action"]=="customer.note"][0]["actor_name"]')" "office@example.com"
 check "audit has the sign-in event" "$(curl -s -H "$S" "$A/audit?limit=50" | j 'any(a["action"]=="auth.login" for a in d["rows"])')" True
 check "anonymous attempt is not in audit as a user write" "$(curl -s -H "$S" "$A/audit?limit=100" | j 'not any(a["action"]=="job.create" and a["actor_name"]=="" for a in d["rows"])')" True

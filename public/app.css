@@ -377,6 +377,7 @@ body.sched-mine .daygrid-tech,body.sched-mine .daygrid-col{flex:1 1 auto;width:a
   --jt-swamp:#115E59;--jt-swamp-fg:#fff;
   --jt-water:#0C4A6E;--jt-water-fg:#fff;
   --jt-return_with_part:#6D28D9;--jt-return_with_part-fg:#fff;
+  --jt-measure_duct:#A16207;--jt-measure_duct-fg:#fff;
 }
 .jt-service{--jt:var(--jt-service);--jt-fg:var(--jt-service-fg)}
 .jt-emergency{--jt:var(--jt-emergency);--jt-fg:var(--jt-emergency-fg)}
@@ -393,6 +394,7 @@ body.sched-mine .daygrid-tech,body.sched-mine .daygrid-col{flex:1 1 auto;width:a
 .jt-water{--jt:var(--jt-water);--jt-fg:var(--jt-water-fg)}
 .jt-overtime{--jt:var(--jt-overtime);--jt-fg:var(--jt-overtime-fg)}
 .jt-return_with_part{--jt:var(--jt-return_with_part);--jt-fg:var(--jt-return_with_part-fg)}
+.jt-measure_duct{--jt:var(--jt-measure_duct);--jt-fg:var(--jt-measure_duct-fg)}
 
 .jblock{background:color-mix(in srgb,var(--jt,#3F4A56) 26%,#fff);color:#111827;border-left:5px solid var(--jt,#3F4A56)}
 .jblock .jaddr,.jblock .jgate,.jblock .jtel,.jblock .jname{color:#111827;opacity:1}
@@ -684,7 +686,7 @@ table.sl tr.st-complete a{color:#4b5563}
    key fields never truncated; long free text gets 2 lines + tap to expand; tables stack on phones. */
 .tag{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;font-weight:700;padding:2px 9px;border-radius:99px;background:#EEF2F7;color:#334155;line-height:1.5}
 .tg-job,.tg-jobnote,.tg-note{background:#E0F5FD;color:#075985}.tg-callnote{background:#E0E7FF;color:#3730A3}
-.tg-custnote,.tg-allnotes{background:#FEF3C7;color:#78350F}.tg-invnote,.tg-invoice,.tg-document,.tg-estimate{background:#DCFCE7;color:#166534}
+.tg-custnote,.tg-allnotes,.tg-wexnotes{background:#FEF3C7;color:#78350F}.tg-invnote,.tg-invoice,.tg-document,.tg-estimate{background:#DCFCE7;color:#166534}
 .tg-visit,.tg-request{background:#EDE9FE;color:#5B21B6}.tg-payment,.tg-money{background:#D1FAE5;color:#065F46}.tg-equipment,.tg-place,.tg-person,.tg-plan,.tg-pm,.tg-fields{background:#F1F5F9;color:#334155}
 .tg-photo,.tg-file,.tg-checklist{background:#FCE7F3;color:#9D174D}.tg-flag{background:#FEE2E2;color:#991B1B}.tg-timeline,.tg-status,.tg-edit{background:#E5E7EB;color:#374151}
 .clamp1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -920,7 +922,7 @@ body.dnd-on,body.dnd-on *{user-select:none;-webkit-user-select:none;cursor:grabb
 
 /* ===== v27 Visit types + office-customizable colors. Visit type color overrides job color on the schedule and queue. ===== */
 :root{
-  --vt-service:#22C55E;--vt-service-fg:#111827; --vt-emergency:#B42318;--vt-emergency-fg:#fff; --vt-overtime:#EA580C;--vt-overtime-fg:#111827; --vt-checkup:#1E3A8A;--vt-checkup-fg:#fff; --vt-switchover:#4338CA;--vt-switchover-fg:#fff; --vt-install:#5B21B6;--vt-install-fg:#fff; --vt-maintenance:#0B6B46;--vt-maintenance-fg:#fff; --vt-proposal:#9A3412;--vt-proposal-fg:#fff; --vt-warranty:#0E7490;--vt-warranty-fg:#fff; --vt-followup:#0F766E;--vt-followup-fg:#fff; --vt-callback:#111111;--vt-callback-fg:#fff; --vt-swamp:#115E59;--vt-swamp-fg:#fff; --vt-water:#0C4A6E;--vt-water-fg:#fff; --vt-oncall:#9F1239;--vt-oncall-fg:#fff; --vt-return_with_part:#6D28D9;--vt-return_with_part-fg:#fff;
+  --vt-service:#22C55E;--vt-service-fg:#111827; --vt-emergency:#B42318;--vt-emergency-fg:#fff; --vt-overtime:#EA580C;--vt-overtime-fg:#111827; --vt-checkup:#1E3A8A;--vt-checkup-fg:#fff; --vt-switchover:#4338CA;--vt-switchover-fg:#fff; --vt-install:#5B21B6;--vt-install-fg:#fff; --vt-maintenance:#0B6B46;--vt-maintenance-fg:#fff; --vt-proposal:#9A3412;--vt-proposal-fg:#fff; --vt-warranty:#0E7490;--vt-warranty-fg:#fff; --vt-followup:#0F766E;--vt-followup-fg:#fff; --vt-callback:#111111;--vt-callback-fg:#fff; --vt-swamp:#115E59;--vt-swamp-fg:#fff; --vt-water:#0C4A6E;--vt-water-fg:#fff; --vt-oncall:#9F1239;--vt-oncall-fg:#fff; --vt-return_with_part:#6D28D9;--vt-return_with_part-fg:#fff; --vt-measure_duct:#A16207;--vt-measure_duct-fg:#fff;
 }
 .vt-service{--vt:var(--vt-service);--vt-fg:var(--vt-service-fg);--jt:var(--vt-service);--jt-fg:var(--vt-service-fg)}
 .vt-emergency{--vt:var(--vt-emergency);--vt-fg:var(--vt-emergency-fg);--jt:var(--vt-emergency);--jt-fg:var(--vt-emergency-fg)}
@@ -933,6 +935,7 @@ body.dnd-on,body.dnd-on *{user-select:none;-webkit-user-select:none;cursor:grabb
 .vt-warranty{--vt:var(--vt-warranty);--vt-fg:var(--vt-warranty-fg);--jt:var(--vt-warranty);--jt-fg:var(--vt-warranty-fg)}
 .vt-followup{--vt:var(--vt-followup);--vt-fg:var(--vt-followup-fg);--jt:var(--vt-followup);--jt-fg:var(--vt-followup-fg)}
 .vt-callback{--vt:var(--vt-callback);--vt-fg:var(--vt-callback-fg);--jt:var(--vt-callback);--jt-fg:var(--vt-callback-fg)}
+.vt-measure_duct{--vt:var(--vt-measure_duct);--vt-fg:var(--vt-measure_duct-fg);--jt:var(--vt-measure_duct);--jt-fg:var(--vt-measure_duct-fg)}
 .vt-swamp{--vt:var(--vt-swamp);--vt-fg:var(--vt-swamp-fg);--jt:var(--vt-swamp);--jt-fg:var(--vt-swamp-fg)}
 .vt-water{--vt:var(--vt-water);--vt-fg:var(--vt-water-fg);--jt:var(--vt-water);--jt-fg:var(--vt-water-fg)}
 .vt-oncall{--vt:var(--vt-oncall);--vt-fg:var(--vt-oncall-fg);--jt:var(--vt-oncall);--jt-fg:var(--vt-oncall-fg)}
@@ -1691,3 +1694,103 @@ button.kpi.cpk{font:inherit;text-align:left;cursor:pointer;border:1px solid var(
 .cpl-ro-addr .cpl-ro-val{font-weight:600;overflow-wrap:anywhere}
 .tlist .jtel-row{margin-top:2px;min-width:0}
 .tlist .jtel-row a.jtel{font-size:14px;white-space:nowrap}
+
+/* Customers list: A-Z jump bar + pagination (PC and phone) */
+.cust-az{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 10px}
+.cust-az a{display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-weight:700;font-size:13px;text-decoration:none}
+.cust-az a:hover{border-color:var(--blue)}
+.cust-az a.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.cust-pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}
+.card + .cust-pager{margin:12px 0 0}
+.cust-pager .sp{flex:1}
+.cust-range{font-size:14px;color:var(--muted);font-weight:600}
+.cust-pager a.btn{text-decoration:none;display:inline-flex;align-items:center}
+.cust-pager label{display:inline-flex;align-items:center;gap:6px;font-size:14px;white-space:nowrap}
+.cust-pager select{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:14px}
+@media (max-width:900px){
+  .cust-az{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+  .cust-az a{flex:0 0 auto;min-width:40px;height:40px}
+  .cust-pager .sp{display:none}
+  .cust-range{flex:1 1 100%}
+}
+.cust-pager label.inl.cust-pagejump,.cust-pager label.inl.cust-pagesize{display:inline-flex!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center;gap:6px;white-space:nowrap!important;font-size:14px}
+.cust-search .btn,.cust-search .cust-clear{flex:0 0 auto;white-space:nowrap}
+.cust-search .cust-clear{text-decoration:none}
+
+/* 40.22.0: list sorting and date filters */
+.lc-controls{margin:10px 0 12px;max-width:100%}
+.lc-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+.lc-controls label.lc-field{display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:0;font-size:13px;font-weight:600;min-width:0}
+.lc-controls select,.lc-controls input[type=date]{box-sizing:border-box;min-height:40px;max-width:100%;padding:7px 10px;border:1px solid var(--line,#ccc);border-radius:8px;background:#fff;color:inherit;font-size:14px}
+.lc-custom{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:0}
+.lc-custom[hidden]{display:none}
+.lc-custom .btn{min-height:40px}
+.lc-error{color:#b42318;flex-basis:100%}
+.lc-error:empty{display:none}
+.lc-active{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding:7px 10px;border:1px solid var(--line,#ccc);border-radius:8px;background:rgba(40,110,220,.08);font-size:14px}
+.lc-summary{margin:0 0 8px}
+.lc-pager{margin-top:8px}
+@media(max-width:700px){
+ .lc-row{align-items:stretch}
+ .lc-controls label.lc-field{flex:1 1 140px}
+ .lc-controls select,.lc-controls input[type=date]{width:100%;font-size:16px}
+ .lc-custom{width:100%}
+ .lc-active button{margin-left:auto}
+}
+.lc-controls label.lc-field{text-align:left}
+#dq-form input{min-width:0;width:100%}
+
+/* 40.23.0: upcoming maintenance outside the active Service Queue */
+.sq-upcoming{margin-top:12px;border-top:1px solid var(--line, #d1d5db);padding-top:8px}
+.sq-upcoming>summary{cursor:pointer;padding:10px 4px;font-weight:600}
+
+/* v40.27.0: show whose number is on a schedule card. */
+.sched-phone{display:inline;min-width:0;max-width:100%}
+.jblock .sched-phone{display:block;position:static;flex:0 0 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.3}
+.jblock .sched-phone>.jtel{display:inline;min-height:0;width:auto;max-width:none}
+.tlist .sched-phone>.jtel{display:inline}
+.phone-role,.jblock .phone-role{display:inline;font-size:11px;font-weight:500;line-height:1.3;color:inherit;opacity:.8;text-decoration:none;white-space:nowrap}
+.tlist .sched-phone{display:inline-block;max-width:100%;white-space:normal}
+@media (max-width:480px){
+ .tlist .jtel-row .sched-phone>.jtel{font-size:13px}
+ .tlist .phone-role{font-size:10px}
+ .jblock .sched-phone{font-size:11px}
+ .jblock .sched-phone>.jtel{font-size:11px}
+ .jblock .phone-role{font-size:10px}
+}
+
+
+.profile-contacts{margin:0 0 14px;min-width:0}
+.profile-contacts h3{margin:0 0 8px}
+.profile-contact-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.profile-contact-grid fieldset{min-width:0;margin:0;padding:8px;border:1px solid #d1d5db;border-radius:8px;display:grid;gap:6px}
+.profile-contact-grid legend{font-size:13px;font-weight:700;padding:0 4px}
+.profile-contact-grid label{display:flex;flex-direction:column;gap:3px;font-size:12px;min-width:0}
+.profile-contact-grid input,.profile-contact-grid select{width:100%;min-width:0;box-sizing:border-box}
+.profile-contact-read{display:flex;flex-wrap:wrap;gap:4px 10px;padding:4px 0}
+.profile-contact-read>b{min-width:150px}
+@media(max-width:600px){.profile-contact-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* v40.29.0 office-only WEX Notes + canceled visits */
+.wexnote-body{white-space:pre-wrap;overflow-wrap:anywhere;margin:3px 0}
+.nitem.k-wex{border-left:3px solid #7c3aed}
+.visit.canceled,.vrow.canceled,.visit-canceled{opacity:.6}
+.visit.canceled .v-when,.visit-canceled .v-when,.canceled-strike{text-decoration:line-through}
+.pill.v-canceled{background:#e5e7eb;color:#4b5563}
+
+/* v40.30.0 Contacts pop-up */
+.cpick h2{margin:0 0 4px}
+.cpick-sub{margin:0 0 8px}
+.cpick-list{display:flex;flex-direction:column;gap:8px;max-height:min(60vh,520px);overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:2px}
+.cpick-row{display:flex;flex-shrink:0;align-items:center;gap:10px;padding:10px 12px;border:2px solid var(--line,#d1d5db);border-radius:12px;text-decoration:none;color:inherit;background:#fff;min-height:56px}
+.cpick-row:active,.cpick-row:hover{border-color:#166534;background:#f0fdf4}
+.cpick-main{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.cpick-role{font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:#166534}
+.cpick-note .cpick-role{color:#92400e}
+.cpick-name{font-weight:600;overflow-wrap:anywhere}
+.cpick-num{font-size:18px;font-weight:700;color:#0b57d0}
+.cpick-hint{font-size:12px;color:#6b7280}
+.cpick-call{flex:0 0 auto;color:#166534;display:flex}
+.cpick-none{padding:12px 0}
+.pact-contacts{cursor:pointer}
+@media (max-width:700px){.cp-desk-btn{display:none!important}.cpick-list{max-height:58vh}.dlg:has(.cpick){width:calc(100vw - 20px);max-width:none}}

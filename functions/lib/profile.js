@@ -1,3 +1,8 @@
+import { isOverdue } from './overdue.js';
+import { azToday } from './trucks.js';
+import { planStatus, isCurrentPlan, currentPlanSql, resolvePlanSql, hasPlanEndDate } from './plan-status.js';
+import { withPlanNextVisits } from './plans.js';
+import * as LS from './list-sort.js';
 // Deep customer profiles: one read for the whole picture, a filterable timeline, and edit-in-place writes.
 // Same permission model as the rest of the API: reads need `read`; writes need `schedule`; every write is audited. Techs never see money.
 import { normEquipType, unitTypeFor } from './equipment.js';
@@ -5,6 +10,7 @@ import { listFiles } from './files.js';
 import { must, err, audit, one, all, num, getDocument, decorate, actorLabel, aiSuffix, sigOf, CONTACT_ROLES, getWorkflow, geocode, entityHistory, documentMoneyByIds, attachVisitInvoiceCounts } from './core.js';
 import { sqlDocTotal, sqlDocPaid } from './invoice-math.js';
 import { jobNo } from './numbers.js';
+import { notWexSql, redactWexNoteHistory } from './wex-notes.js';
 import { splitUnit, cleanUnit } from './address-unit.js';
 import { decorateServiceLocations, pickMainLocation } from './service-address.js';
 import { syncMainLocationFromBilling, syncBillingFromMainLocation, markMainLocation } from './core.js';
@@ -34,8 +40,8 @@ async function equipmentFor(env, loc, tech) {
     e.health = unitHealth(e);
     e.warranty_active = e.warranty_end ? e.warranty_end >= arizonaToday() : null;
     e.photos = (await listFiles(env, { type: 'agent', scopes: ['read'] }, { equipment_id: e.id })).items;
-    e.history = (await all(env, `SELECT j.id,j.job_number,j.label,j.type,j.summary,j.status,j.scheduled_start,j.actual_end FROM job_equipment je JOIN jobs j ON j.id=je.job_id WHERE je.equipment_id=? ORDER BY j.id DESC`, e.id))
-      .map(j => ({ ...j, job_no: jobNo(j), date: (j.actual_end || j.scheduled_start || '').slice(0, 10) }));
+    e.history = (await all(env, `SELECT j.id,j.job_number,j.wex_id,j.label,j.type,j.summary,j.status,j.scheduled_start,j.actual_end,${LS.jobWorkDay('j')} AS work_date FROM job_equipment je JOIN jobs j ON j.id=je.job_id WHERE je.equipment_id=? ORDER BY ${LS.JOB_SORTS.work_desc}`, e.id))
+      .map(j => ({ ...j, job_no: jobNo(j), date: j.work_date || '' }));
   }
   return eq;
 }
@@ -61,10 +67,10 @@ export async function getProfile(env, actor, { id }) {
     l.access_code = l.access_code || l.gate_code;
     l.contacts = contactsAll.filter(x => x.location_id === l.id);
     l.equipment = await equipmentFor(env, l.id, tech);
-    l.open_jobs = (await all(env, "SELECT id,job_number,label,type,summary,status,scheduled_start FROM jobs WHERE location_id=? AND job_status='opened' AND status NOT IN ('complete','canceled')", l.id)).map(j => ({ ...j, job_no: jobNo(j) }));
+    l.open_jobs = (await all(env, `SELECT j.id,j.job_number,j.label,j.type,j.summary,j.status,j.scheduled_start FROM jobs j WHERE location_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY ${LS.JOB_SORTS.work_desc}`, l.id)).map(j => ({ ...j, job_no: jobNo(j) }));
   }
-  const open_requests = await attachVisitInvoiceCounts(env, (await all(env, "SELECT id,job_number,type,label,summary,status,job_status,scheduled_start,scheduled_end,priority,location_id FROM jobs WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY id DESC", id)).map(decorate));
-  const agreements = await all(env, 'SELECT a.*, l.address FROM agreements a LEFT JOIN locations l ON l.id=a.location_id WHERE a.customer_id=? ORDER BY a.active DESC, a.id', id);
+  const open_requests = await attachVisitInvoiceCounts(env, (await all(env, `SELECT j.id,j.job_number,j.type,j.label,j.summary,j.status,j.job_status,j.scheduled_start,j.scheduled_end,j.priority,j.location_id,j.created_at,j.wex_id,${LS.jobWorkDay('j')} AS work_date FROM jobs j WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY ${LS.JOB_SORTS.work_desc}`, id)).map(decorate));
+  const agreements = await withPlanNextVisits(env, await all(env, 'SELECT a.*, l.address FROM agreements a LEFT JOIN locations l ON l.id=a.location_id WHERE a.customer_id=? ORDER BY a.active DESC, a.id', id));
   const manager = c.managed_by ? await one(env, 'SELECT id,name,phone,email FROM customers WHERE id=?', c.managed_by) : null;
   const managedRows = await all(env, 'SELECT id,name,phone,customer_type,bill_to_managed FROM customers WHERE managed_by=? ORDER BY name', id);
   const managed = [];
@@ -76,12 +82,12 @@ export async function getProfile(env, actor, { id }) {
   }
   const ownProps = locations.map(l => ({ location_id: l.id, label: l.label, address: l.address, unit: l.unit, tenants: l.contacts.filter(x => ['tenant', 'on_site'].includes(x.role)), open_jobs: l.open_jobs.length, units: l.equipment.length }));
   const out = { ...c, custom_fields: customFields, tags: (c.tags || '').split(',').map(x => x.trim()).filter(Boolean), customer_since: c.customer_since || c.created_at.slice(0, 10),
-    member: agreements.find(a => a.active) ? (g => ({ id: g.id, plan_name: g.plan_name, next_visit_due: g.next_visit_due, summer_window: g.summer_window, winter_window: g.winter_window }))(agreements.find(a => a.active)) : null,
-    pricing_hint: await pricingHint(env, c, !!agreements.find(a => a.active)),
+    member: agreements.find(a => isCurrentPlan(a)) ? (g => ({ id: g.id, plan_name: g.plan_name, start_date: g.start_date ?? null, end_date: g.end_date ?? null, plan_status: g.plan_status, next_visit_due: g.next_visit_due, ...(g.next_visit_job ? { next_visit_job: g.next_visit_job } : {}), summer_window: g.summer_window, winter_window: g.winter_window, ...(g.windows ? { windows: g.windows, next_service_window: g.next_service_window } : {}) }))(agreements.find(a => isCurrentPlan(a))) : null,
+    pricing_hint: await pricingHint(env, c, agreements.some(a => isCurrentPlan(a))),
     locations, contacts: contactsAll.filter(x => !x.location_id || true), open_requests, agreements, manager, managed_customers: managed, properties: ownProps };
   delete out.qb_exported_at; delete out.qb_export_batch;
   if (!tech) {
-    const docs = await all(env, "SELECT id,number,kind,status FROM documents WHERE customer_id=? AND kind='invoice' AND status IN ('final','sent','partial')", id);
+    const docs = await all(env, "SELECT id,number,kind,status,due_date FROM documents WHERE customer_id=? AND kind='invoice' AND status IN ('final','sent','partial')", id);
     const managedOpen = [];
     for (const m of managedRows.filter(x => x.bill_to_managed)) managedOpen.push(...(await all(env, "SELECT id FROM documents WHERE customer_id=? AND kind='invoice' AND status IN ('final','sent','partial')", m.id)));
     const money = await documentMoneyByIds(env, [...docs.map(d => d.id), ...managedOpen.map(d => d.id)]);
@@ -89,11 +95,13 @@ export async function getProfile(env, actor, { id }) {
     const pay = await one(env, 'SELECT coalesce(sum(amount - coalesce(refunded_amount,0)),0) s, count(*) n FROM payments WHERE customer_id=?', id);
     let managedBal = 0;
     for (const d of managedOpen) managedBal += money.get(d.id)?.balance || 0;
-    Object.assign(out, { balance_owed: Math.round(bal * 100) / 100, billed_through_pm_balance: Math.round(managedBal * 100) / 100, lifetime_value: Math.round(pay.s * 100) / 100, payments_count: pay.n, unpaid_invoices: docs.map(d => d.number) });
+    let odN = 0, odBal = 0;
+    for (const d of docs) { const b = money.get(d.id)?.balance || 0; if (isOverdue(d, azToday(), b)) { odN++; odBal += b; } }
+    Object.assign(out, { overdue_invoices: odN, overdue_balance: Math.round(odBal * 100) / 100, balance_owed: Math.round(bal * 100) / 100, billed_through_pm_balance: Math.round(managedBal * 100) / 100, lifetime_value: Math.round(pay.s * 100) / 100, payments_count: pay.n, unpaid_invoices: docs.map(d => d.number) });
   }
   // Same set the Files & photos panel shows (files table + older job_photos), so profile counts match.
   out.attachments = (await listFiles(env, actor, { customer_id: id }).catch(() => ({ items: [] }))).items || [];
-  out.history = await entityHistory(env, 'customer', id);
+  out.history = await redactWexNoteHistory(env, actor, await entityHistory(env, 'customer', id));
   return out;
 }
 
@@ -107,9 +115,9 @@ export async function timeline(env, actor, { id, types, q, limit }) {
     push(j.created_at, 'job', `${jobNo(j)} ${j.label || 'Job'} created`, j.summary, { job_id: j.id, job_no: jobNo(j), by: j.created_by });
     if (j.actual_end) push(j.actual_end, 'job', `${jobNo(j)} completed`, j.summary, { job_id: j.id, job_no: jobNo(j) });
   }
-  if (want.has('call') || want.has('note')) for (const n of await all(env, 'SELECT n.*, j.job_number FROM notes n LEFT JOIN jobs j ON j.id=n.job_id WHERE n.customer_id=? AND n.deleted_at IS NULL', id)) {
+  if (want.has('call') || want.has('note')) for (const n of await all(env, 'SELECT n.*, j.job_number FROM notes n LEFT JOIN jobs j ON j.id=n.job_id WHERE n.customer_id=? AND n.deleted_at IS NULL' + await notWexSql(env), id)) {
     const t = n.type === 'initial_call' || n.type === 'call' ? 'call' : 'note';
-    if (want.has(t)) push(n.created_at, t, ({ initial_call: 'Initial call', call: 'Call note', job: 'Job note', customer: 'Customer note', invoice: 'Invoice note' })[n.type], n.body, { job_id: n.job_id, job_no: jobNo(n), by: n.created_by, flagged: !!n.flagged });
+    if (want.has(t)) push(n.created_at, t, ({ initial_call: 'Initial call', call: 'Call note', job: 'Job note', customer: 'Customer note', invoice: 'Invoice note', proposal: 'Proposal note', appointment: 'Appointment note' })[n.type], n.body, { job_id: n.job_id, job_no: jobNo(n), by: n.created_by, flagged: !!n.flagged });
   }
   if (want.has('invoice') && !tech) {
     const invs = await all(env, 'SELECT d.id,d.kind,d.number,d.status,d.created_at,d.job_id,j.job_number FROM documents d LEFT JOIN jobs j ON j.id=d.job_id WHERE d.customer_id=?', id);
@@ -285,7 +293,10 @@ export async function addCustomerNote(env, actor, a, ctx) {
   await audit(env, actor, ctx, 'note.add', 'customer', a.customer_id, { type, note_id: r.id });
   return r;
 }
-/** Customer search across name, phone, email, address, equipment serial/model, contact name/phone, custom fields and tags. */
+/** Customer search across name, phone, email, address, equipment serial/model, contact name/phone, custom fields and tags.
+ *  Legacy callers (no limit/offset/page/letter/paged) still get a plain array of the first 100 matches, sorted by name.
+ *  Paging: limit (1-500, or "all"), offset or page (1-based), letter (A-Z, or "#" for names not starting with a letter).
+ *  paged=1 returns { items, total, limit, offset, page, pageSize, pages, hasMore, letter, q } instead of an array. */
 export async function searchCustomers(env, actor, a = {}) {
   must(actor, 'read');
   if (isTech(actor)) throw err('Not allowed for your role', 403);
@@ -294,6 +305,46 @@ export async function searchCustomers(env, actor, a = {}) {
   const tot = sqlDocTotal('d', wf.card_surcharge_pct), paid = sqlDocPaid('d'), bal = `(${tot} - ${paid})`;
   // Unpaid invoices: finalized / sent / partial always; drafts and pending_approval only when they have a remaining balance. Void and paid are excluded.
   const unpaidWhere = `d.customer_id=c.id AND d.kind='invoice' AND d.status NOT IN ('paid','void') AND (d.status IN ('final','sent','partial') OR (d.status IN ('draft','pending_approval') AND ${bal} > 0.004))`;
+  const given = k => a[k] !== undefined && a[k] !== null && String(a[k]).trim() !== '';
+  const paged = ['1', 'true', 'yes'].includes(String(a.paged ?? '').toLowerCase());
+  const letterRaw = String(a.letter ?? '').trim().toUpperCase();
+  const letter = /^[A-Z]$/.test(letterRaw) || letterRaw === '#' ? letterRaw : '';
+  const allRows = String(a.limit ?? '').trim().toLowerCase() === 'all';
+  let limit = paged ? 50 : 100;
+  if (given('limit') && !allRows) { const n = Math.floor(Number(a.limit)); if (Number.isFinite(n) && n > 0) limit = Math.min(n, 500); }
+  let offset = 0;
+  if (given('offset')) { const n = Math.floor(Number(a.offset)); if (Number.isFinite(n) && n > 0) offset = n; }
+  else if (given('page')) { const n = Math.floor(Number(a.page)); if (Number.isFinite(n) && n > 1) offset = (n - 1) * limit; }
+  if (allRows) offset = 0;
+  const binds = [q];
+  let letterWhere = '';
+  if (letter === '#') letterWhere = " AND upper(substr(trim(c.name),1,1)) NOT BETWEEN 'A' AND 'Z'";
+  else if (letter) { binds.push(letter); letterWhere = ' AND upper(substr(trim(c.name),1,1)) = ?2'; }
+  const where = `(` + ` c.name LIKE ?1 OR c.phone LIKE ?1 OR c.email LIKE ?1 OR c.tags LIKE ?1 OR c.custom_fields LIKE ?1 OR c.notes LIKE ?1
+      OR coalesce(c.billing_address,'') LIKE ?1 OR coalesce(c.billing_unit,'') LIKE ?1
+      OR c.id IN (SELECT customer_id FROM locations WHERE address LIKE ?1 OR city LIKE ?1 OR coalesce(unit,'') LIKE ?1)
+      OR c.id IN (SELECT l.customer_id FROM equipment e JOIN locations l ON l.id=e.location_id WHERE e.serial LIKE ?1 OR e.model LIKE ?1 OR e.brand LIKE ?1)
+      OR c.id IN (SELECT customer_id FROM contacts WHERE name LIKE ?1 OR phone LIKE ?1 OR email LIKE ?1${d.length >= 4 ? " OR replace(replace(replace(replace(phone,'-',''),' ',''),'(',''),')','') LIKE '%" + d + "%'" : ''})
+      ${d.length >= 4 ? "OR replace(replace(replace(replace(c.phone,'-',''),' ',''),'(',''),')','') LIKE '%" + d + "%'" : ''}` + `)${letterWhere}`;
+  const range = LS.dateRange(a);
+  let dateWhere = '';
+  for (const [op, val] of [['>=', range.from], ['<=', range.to]]) {
+    if (val) { binds.push(val); dateWhere += ' AND ' + LS.sqlDay('c.created_at') + ' ' + op + ' ?' + binds.length; }
+  }
+  const customerSorts = {
+    name: 'c.name, c.id',
+    name_desc: 'c.name COLLATE NOCASE DESC, c.id DESC',
+    newest: LS.sqlTime('c.created_at') + ' DESC, c.id DESC',
+    oldest: LS.sqlTime('c.created_at') + ' ASC, c.id ASC',
+    balance_desc: 'unpaid_balance DESC, c.name, c.id',
+    balance_asc: 'unpaid_balance ASC, c.name, c.id',
+    billed_desc: 'total_billed DESC, c.name, c.id',
+    billed_asc: 'total_billed ASC, c.name, c.id',
+    jobs_desc: 'open_jobs DESC, c.name, c.id',
+    city: LS.sqlText('city') + ', c.name, c.id',
+    type: LS.sqlText('c.customer_type') + ', c.name, c.id'
+  };
+  const customerOrder = LS.own(customerSorts, a.sort) ? customerSorts[a.sort] : 'c.name, c.id';
   const rows = await all(env, `SELECT c.id,c.name,c.phone,c.email,c.customer_type,c.tags,c.do_not_service,c.preferred_payment,
       coalesce(nullif(c.billing_address,''), (SELECT l.address FROM locations l WHERE l.customer_id=c.id ORDER BY l.is_main DESC, l.id LIMIT 1)) address,
       coalesce(c.billing_unit, (SELECT l.unit FROM locations l WHERE l.customer_id=c.id ORDER BY l.is_main DESC, l.id LIMIT 1)) unit,
@@ -306,13 +357,13 @@ export async function searchCustomers(env, actor, a = {}) {
       (SELECT count(*) FROM jobs WHERE customer_id=c.id AND status!='canceled') total_jobs,
       (SELECT count(*) FROM documents d WHERE d.customer_id=c.id AND d.kind='invoice' AND d.status!='void') total_invoices,
       (SELECT coalesce(sum(${tot}),0) FROM documents d WHERE d.customer_id=c.id AND d.kind='invoice' AND d.status!='void') total_billed,
-      (SELECT 1 FROM agreements WHERE customer_id=c.id AND active=1 LIMIT 1) member
-    FROM customers c WHERE c.name LIKE ?1 OR c.phone LIKE ?1 OR c.email LIKE ?1 OR c.tags LIKE ?1 OR c.custom_fields LIKE ?1 OR c.notes LIKE ?1
-      OR coalesce(c.billing_address,'') LIKE ?1 OR coalesce(c.billing_unit,'') LIKE ?1
-      OR c.id IN (SELECT customer_id FROM locations WHERE address LIKE ?1 OR city LIKE ?1 OR coalesce(unit,'') LIKE ?1)
-      OR c.id IN (SELECT l.customer_id FROM equipment e JOIN locations l ON l.id=e.location_id WHERE e.serial LIKE ?1 OR e.model LIKE ?1 OR e.brand LIKE ?1)
-      OR c.id IN (SELECT customer_id FROM contacts WHERE name LIKE ?1 OR phone LIKE ?1 OR email LIKE ?1${d.length >= 4 ? " OR replace(replace(replace(replace(phone,'-',''),' ',''),'(',''),')','') LIKE '%" + d + "%'" : ''})
-      ${d.length >= 4 ? "OR replace(replace(replace(replace(c.phone,'-',''),' ',''),'(',''),')','') LIKE '%" + d + "%'" : ''}
-    ORDER BY c.name LIMIT 100`, q);
-  return rows.map(r => ({ ...r, tags: (r.tags || '').split(',').map(x => x.trim()).filter(Boolean) }));
+      (SELECT 1 FROM agreements WHERE customer_id=c.id AND ${currentPlanSql()} LIMIT 1) member
+    FROM customers c WHERE ${where}${dateWhere}
+    ORDER BY ${customerOrder}` + (allRows ? '' : ` LIMIT ${limit} OFFSET ${offset}`), ...binds);
+  const items = rows.map(r => ({ ...r, tags: (r.tags || '').split(',').map(x => x.trim()).filter(Boolean) }));
+  if (!paged) return items;
+  const total = Number((await one(env, `SELECT count(*) n FROM customers c WHERE ${where}${dateWhere}`, ...binds))?.n || 0);
+  const size = allRows ? total : limit;
+  const pages = allRows ? 1 : Math.max(1, Math.ceil(total / limit));
+  return { items, total, limit: size, offset, page: allRows ? 1 : Math.floor(offset / limit) + 1, pageSize: size, pages, hasMore: !allRows && offset + items.length < total, letter, q: String(a.q || '').trim(), ...(range.active ? { date_range: range } : {}) };
 }

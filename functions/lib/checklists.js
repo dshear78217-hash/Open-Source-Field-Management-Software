@@ -1,6 +1,6 @@
 // Checklists: named templates (e.g. "Fall Gas Split System Inspection") with typed items, attached to jobs (and optionally an invoice).
 // Item types: checkbox | pass_fail | text | number (with a unit). Each answer records who completed it and when.
-import { must, err, audit, one, all, actorLabel } from './core.js';
+import { must, err, audit, one, all, actorLabel, techAssignedToJob } from './core.js';
 
 export const ITEM_TYPES = ['checkbox', 'pass_fail', 'text', 'number', 'dropdown'];
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -141,7 +141,10 @@ export async function instanceFull(env, jc) {
     completed_by: r.completed_by || null, completed_at: r.completed_at || null, answered: answered(r) }));
   const act = out.filter(i => i.active);
   const legacyState = {}; act.forEach((i, idx) => { if (i.answered) legacyState[idx] = true; });
-  return { id: jc.id, wex_id: jc.wex_id || null, checklist_id: jc.checklist_id, name: tpl?.name, description: tpl?.description || null, job_id: jc.job_id, document_id: jc.document_id || null,
+  const siblings = await all(env, 'SELECT id FROM job_checklists WHERE job_id=? AND checklist_id=? ORDER BY id', jc.job_id, jc.checklist_id);
+  const instanceNumber = siblings.findIndex(r => +r.id === +jc.id) + 1;
+  const displayName = siblings.length > 1 ? tpl?.name + ' (' + instanceNumber + ' of ' + siblings.length + ')' : tpl?.name;
+  return { id: jc.id, wex_id: jc.wex_id || null, checklist_id: jc.checklist_id, name: tpl?.name, display_name: displayName, instance_number: instanceNumber, instance_count: siblings.length, description: tpl?.description || null, job_id: jc.job_id, document_id: jc.document_id || null,
     comment: jc.comment || null, document_ids: [...new Set([jc.document_id, ...(await all(env, 'SELECT document_id FROM job_checklist_docs WHERE job_checklist_id=?', jc.id)).map(x => x.document_id)].filter(Boolean))], status: jc.status || 'open', completed_by: jc.completed_by || null, completed_at: jc.completed_at || null, created_at: jc.created_at || null,
     items: out, labels: act.map(i => i.label), state: legacyState,
     done: act.filter(i => i.answered && !i.skipped).length, skipped: act.filter(i => i.skipped).length, total: act.length, required_open: act.filter(i => i.required && !i.answered).length };
@@ -163,13 +166,18 @@ async function jobAccess(env, actor, job_id, scope = 'read') {
   const j = await one(env, 'SELECT id,tech_id,job_number,type,customer_id FROM jobs WHERE id=?', job_id);
   if (!j) throw err('Job not found', 404);
   if (actor.type === 'user' && actor.role === 'tech') {
-    if (j.tech_id !== actor.id && !(await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', job_id, actor.id))) throw err('Not your job', 403);
+    // v40.29.0: a tech assigned only to one of the job's visits can see the job; let that tech read its checklists too.
+    if (j.tech_id !== actor.id && !(await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', job_id, actor.id))
+        && !(scope === 'read' && await techAssignedToJob(env, actor, j.id))) throw err('Not your job', 403);
   } else must(actor, scope);
   return j;
 }
 
-export async function attachTemplate(env, jobId, checklistId, { document_id = null, by = null, wex_id = null } = {}) {
-  const ex = await one(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=?', jobId, checklistId);
+export async function attachTemplate(env, jobId, checklistId, { document_id = null, by = null, wex_id = null, byInstance = false, instanceId = null } = {}) {
+  const ex = byInstance
+    ? (instanceId != null ? await one(env, 'SELECT * FROM job_checklists WHERE id=? AND job_id=? AND checklist_id=?', instanceId, jobId, checklistId) : null)
+    : await one(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=? ORDER BY id', jobId, checklistId);
+  if (byInstance && instanceId != null && !ex) throw err('That checklist is not on this job', 404);
   if (ex) {
     const set = [], b = [];
     if (document_id && !ex.document_id) { set.push('document_id=?'); b.push(document_id); }
@@ -223,10 +231,21 @@ export async function dismissSuggestions(env, actor, a, ctx) {
   await audit(env, actor, ctx, 'checklist.suggestion_dismissed', 'job', j.id, { number: j.job_number, checklist_ids: ids });
   return { job_id: j.id, items: await suggestFor(env, job) };
 }
+async function editableChecklist(env, j, a) {
+  if (a.job_checklist_id !== undefined && a.job_checklist_id !== null) {
+    const jc = await one(env, 'SELECT * FROM job_checklists WHERE id=? AND job_id=?', a.job_checklist_id, j.id);
+    if (!jc || (a.checklist_id != null && +a.checklist_id !== +jc.checklist_id)) throw err('That checklist is not on this job', 404);
+    return jc;
+  }
+  const rows = await all(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=? ORDER BY id', j.id, a.checklist_id);
+  if (rows.length > 1) throw err('This job has several instances of this checklist. Send job_checklist_id to choose one.', 409);
+  return rows[0] || null;
+}
+
 /** Checklist-level fields: comment, completed_by (a staff name) and which invoices / proposals it is attached to. */
 export async function updateJobChecklist(env, actor, a, ctx) {
   const j = await jobAccess(env, actor, a.job_id, 'schedule');
-  const jc = await one(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=?', j.id, a.checklist_id);
+  const jc = await editableChecklist(env, j, a);
   if (!jc) throw err('That checklist is not on this job', 404);
   const set = [], b = [];
   if (a.comment !== undefined) { set.push('comment=?'); b.push(s(a.comment).slice(0, 4000) || null); }
@@ -236,7 +255,7 @@ export async function updateJobChecklist(env, actor, a, ctx) {
     const doc = await one(env, 'SELECT id,job_id FROM documents WHERE id=?', +d); if (!doc || doc.job_id !== j.id) throw err(`Document ${d} is not on this job`, 409);
     await env.DB.prepare('INSERT OR IGNORE INTO job_checklist_docs (job_checklist_id,document_id) VALUES (?,?)').bind(jc.id, doc.id).run();
   }
-  await audit(env, actor, ctx, 'checklist.update', 'job', j.id, { number: j.job_number, checklist_id: a.checklist_id, comment: a.comment !== undefined, completed_by: a.completed_by, document_ids: a.document_ids });
+  await audit(env, actor, ctx, 'checklist.update', 'job', j.id, { number: j.job_number, checklist_id: jc.checklist_id, job_checklist_id: jc.id, comment: a.comment !== undefined, completed_by: a.completed_by, document_ids: a.document_ids });
   return instanceFull(env, await one(env, 'SELECT * FROM job_checklists WHERE id=?', jc.id));
 }
 /** Retired: invoices no longer pull checklists in silently. */
@@ -257,7 +276,7 @@ export async function attachChecklist(env, actor, a, ctx) {
 /** Answer one item. Body: item_id (or index), and per type: checked | result (pass|fail|na) | value / value_number / value_text, note. checked:false with no value clears the answer. */
 export async function setChecklistItem(env, actor, a, ctx) {
   const j = await jobAccess(env, actor, a.job_id, 'schedule');
-  const jc = await one(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=?', j.id, a.checklist_id);
+  const jc = await editableChecklist(env, j, a);
   if (!jc) throw err('That checklist is not on this job', 404);
   await ensureItems(env, jc.checklist_id);
   let item = null;
@@ -295,7 +314,7 @@ export async function setChecklistItem(env, actor, a, ctx) {
   else await env.DB.prepare('INSERT INTO checklist_results (job_checklist_id,item_id,skipped,checked,result,value_text,value_number,note,completed_by,completed_by_user_id,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     .bind(jc.id, item.id, row.skipped, row.checked, row.result, row.value_text, row.value_number, note ?? null, cleared ? null : by, cleared ? null : uid, cleared ? null : at).run();
   const inst = await refreshStatus(env, jc.id, by);
-  await audit(env, actor, ctx, 'checklist.item', 'job', j.id, { number: j.job_number, checklist_id: jc.checklist_id, item: item.label, type: item.item_type, done: !cleared, skipped: !!row.skipped, result: row.result, value: row.value_number ?? row.value_text });
+  await audit(env, actor, ctx, 'checklist.item', 'job', j.id, { number: j.job_number, checklist_id: jc.checklist_id, job_checklist_id: jc.id, item: item.label, type: item.item_type, done: !cleared, skipped: !!row.skipped, result: row.result, value: row.value_number ?? row.value_text });
   return inst;
 }
 /** complete when every required item is answered (or, when nothing is required, every item) */

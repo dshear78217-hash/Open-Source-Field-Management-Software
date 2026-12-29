@@ -26,7 +26,7 @@ def act(j): return [v for v in j['visits'] if not v.get('deleted_at')]
 st, users = call('GET', '/users')
 techs = [u for u in users if u.get('role') == 'tech' and u.get('on_schedule')] or users
 tech, tech2 = techs[0], (techs[1] if len(techs) > 1 else techs[0])
-st, cust = call('POST', '/customers', {'name': 'Visit Test LLC', 'phone': '5205550377', 'force_duplicate': True,
+st, cust = call('POST', '/customers', {'name': 'Visit Test LLC', 'phone': '5555550377', 'force_duplicate': True,
                                       'address': '7 Visit St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
 cid = cust['id']
 
@@ -109,7 +109,7 @@ o = job(sid)
 check('single-visit job complete: visit complete, roll-up counts it', (o['status'], act(o)[0]['status'], o['total_actual_min'] >= 0), ('complete', 'complete', True))
 
 # 9) import visits[] + re-import merge
-C = {'wex_id': 'VIS-C-1', 'name': 'Visit Import Customer', 'phone': '5205550376', 'locations': [{'wex_id': 'VIS-L-1', 'address': '11 Visit Ave', 'city': 'Tucson', 'zip': '85701'}]}
+C = {'wex_id': 'VIS-C-1', 'name': 'Visit Import Customer', 'phone': '5555550376', 'locations': [{'wex_id': 'VIS-L-1', 'address': '11 Visit Ave', 'city': 'Tucson', 'zip': '85701'}]}
 def imp(jobs, **kw): return call('POST', '/import/wex', {'customers': [C], 'jobs': jobs, **kw})
 base = {'wex_id': 'VIS-J-1', 'customer_wex_id': 'VIS-C-1', 'location_wex_id': 'VIS-L-1', 'type': 'install', 'summary': 'Visits import',
         'scheduled_start': '2026-12-28T08:00', 'scheduled_end': '2026-12-28T12:00'}

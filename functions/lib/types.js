@@ -2,7 +2,7 @@
 //
 // Model: jobs and visits share one unified type list (Service call, Install, Return with part, …).
 // The first visit inherits the job's type. Every later visit defaults to Callback (v31, changeable); Callback
-// is offered on visits but is not a job's initial type (existing Callback jobs still display).
+// is offered on visits and, since v40.22, also as a job type.
 // v30: On call is NOT a job type or a visit type any more. It is a schedule indicator (the translucent band on the
 // board, set on Settings → On-call schedule, see on-call.js). It stays in TYPE_CATALOG only so existing ON CALL jobs/visits
 // still get a label and color, and so Type colors can set the indicator color (kind: 'indicator').
@@ -25,19 +25,20 @@ export const JOB_TYPES = [
   { key: 'callback',    label: 'Callback',               jobLabel: 'CALLBACK' },
   { key: 'swamp',       label: 'Swamp cooler',           jobLabel: 'SWAMP COOLER' },
   { key: 'water',       label: 'Water heater',           jobLabel: 'WATER HEATER' },
+  { key: 'measure_duct', label: 'Measure duct',          jobLabel: 'MEASURE DUCT' },
   { key: 'oncall',      label: 'On call',                jobLabel: 'ON CALL', indicator: true, description: 'Schedule indicator · not a job or visit type' },
 ];
-/** Types that started as visit-only; they are now on the unified catalog (selectable for a new job too, except Callback). */
+/** Types that started as visit-only; they are now on the unified catalog (selectable for a new job too). */
 export const VISIT_ONLY_TYPES = [
   { key: 'return_with_part', label: 'Return with part', jobLabel: 'RETURN WITH PART' },
 ];
 /** Display catalog: every key that can appear on a stored job or visit (Callback and On call included, so old rows render) plus the On-call indicator color. */
 export const TYPE_CATALOG = [...JOB_TYPES, ...VISIT_ONLY_TYPES];
-/** Not creatable as a job type. Callback = visit type; On call = schedule indicator. */
-export const NON_JOB_TYPE_KEYS = ['callback', 'oncall'];
+/** Not creatable as a job type. On call = schedule indicator. (v40.22: Callback is a job type again.) */
+export const NON_JOB_TYPE_KEYS = ['oncall'];
 /** Visit pickers + visit validation: everything except On call (Callback IS a visit type). */
 export const VISIT_TYPES = TYPE_CATALOG.filter(t => t.key !== 'oncall');
-/** Job pickers + job create validation: no Callback, no On call. */
+/** Job pickers + job create validation: no On call. */
 export const JOB_CREATE_TYPES = TYPE_CATALOG.filter(t => !NON_JOB_TYPE_KEYS.includes(t.key));
 export const JOB_TYPE_KEYS = JOB_TYPES.map(t => t.key);
 export const VISIT_TYPE_KEYS = VISIT_TYPES.map(t => t.key);
@@ -46,11 +47,11 @@ export const VISIT_TYPE_LABEL = Object.fromEntries(TYPE_CATALOG.map(t => [t.key,
 export const JOB_TYPE_LABEL = Object.fromEntries(TYPE_CATALOG.map(t => [t.key, t.label]));
 /** Every type shares one color for jobs and visits. */
 export const SHARED_TYPE_KEYS = TYPE_KEYS;
-/** Accepted jobs.label values (CALLBACK is still valid on existing jobs; new jobs cannot use it). */
+/** Accepted jobs.label values. */
 export const JOB_LABELS = [...TYPE_CATALOG.map(t => t.jobLabel).filter(Boolean), 'EMERGENCY SERVICE CALL'];
 export const JOB_CREATE_LABELS = [...JOB_CREATE_TYPES.map(t => t.jobLabel).filter(Boolean), 'EMERGENCY SERVICE CALL'];
 
-/** v31: every visit after the first (seq > 1) with no type picked is a Callback (changeable). The first visit inherits the job's type. Callback is still never a job's initial type. */
+/** v31: every visit after the first (seq > 1) with no type picked is a Callback (changeable). The first visit inherits the job's type. A job can also be created as a Callback (v40.22). */
 export const DEFAULT_LATER_VISIT_TYPE = 'callback';
 export const DEFAULT_VISIT_TYPE = 'service';   // fallback only when the job type is unknown
 
@@ -69,6 +70,7 @@ export const DEFAULT_COLORS = {
   callback: '#111111',
   swamp: '#115E59',
   water: '#0C4A6E',
+  measure_duct: '#A16207',
   oncall: '#9F1239',
   return_with_part: '#6D28D9',
 };
@@ -113,6 +115,7 @@ export function jobTypeKeyFrom(j) {
   if (typ === 'return_with_part' || lab.includes('RETURN WITH PART') || lab.includes('RETURN W/ PART')) return 'return_with_part';
   if (typ === 'swamp_cooler' || lab.includes('SWAMP')) return 'swamp';
   if (typ === 'water_heater' || lab.includes('WATER HEATER') || (lab.includes('WATER') && lab.includes('HEATER'))) return 'water';
+  if (lab.includes('MEASURE') && lab.includes('DUCT')) return 'measure_duct';
   if (typ === 'maintenance' || lab.includes('MAINTENANCE')) return 'maintenance';
   return 'service';
 }
@@ -133,6 +136,7 @@ const ALIASES = {
   swamp: 'swamp', 'swamp cooler': 'swamp', swamp_cooler: 'swamp',
   water: 'water', 'water heater': 'water', water_heater: 'water',
   oncall: 'oncall', 'on call': 'oncall', 'on-call': 'oncall',
+  measure_duct: 'measure_duct', 'measure duct': 'measure_duct', 'duct measure': 'measure_duct', 'duct measurement': 'measure_duct',
   return_with_part: 'return_with_part', 'return with part': 'return_with_part', return_with_parts: 'return_with_part',
   'return w/ part': 'return_with_part', 'return part': 'return_with_part',
   // older name; first visits now inherit the job type instead

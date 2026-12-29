@@ -8,7 +8,7 @@ pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1: got '$2' want '$3'"; fail=$((fail+1)); fi; }
 H='content-type: application/json'
 
-CUST=$(curl -s -H "$H" -d '{"name":"Attach Test Co","phone":"5205550198","address":"2 Test Ave","city":"Tucson"}' $A/customers)
+CUST=$(curl -s -H "$H" -d '{"name":"Attach Test Co","phone":"5555550198","address":"2 Test Ave","city":"Tucson"}' $A/customers)
 CID=$(echo "$CUST" | j 'd.get("id") or d.get("customer_id") or ""')
 JOB=$(curl -s -H "$H" -d "{\"customer_id\":$CID,\"summary\":\"Attachment fixture\",\"type\":\"repair\",\"create_anyway\":true}" $A/jobs)
 JID=$(echo "$JOB" | j 'd.get("id") or ""')

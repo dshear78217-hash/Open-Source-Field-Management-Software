@@ -1,6 +1,7 @@
 // Read-only listings for agents and the UI: contacts, customer/job/location notes.
 import { must, err, one, all } from './core.js';
 import { jobNo } from './numbers.js';
+import { wexNoteSql, isOffice } from './wex-notes.js';
 
 const parseJson = s => { try { return s ? JSON.parse(s) : []; } catch { return []; } };
 
@@ -30,6 +31,10 @@ export async function listNotes(env, actor, a = {}) {
   if (a.flagged === '1' || a.flagged === true) w.push('n.flagged=1');
   if (!w.length) throw err('Pass customer_id, location_id or job_id', 400);
   w.push('n.deleted_at IS NULL');
+  // Office-only WEX Notes: office users can ask for them with wex=1; everyone else never gets them.
+  const wantWex = isOffice(actor) && (a.wex === '1' || a.wex === true);
+  if (wantWex) w.push(await wexNoteSql(env));
+  else w.push('NOT ' + await wexNoteSql(env));
   const rows = await all(env, `SELECT n.*, j.job_number, l.label location_label FROM notes n LEFT JOIN jobs j ON j.id=n.job_id LEFT JOIN locations l ON l.id=n.location_id WHERE ${w.join(' AND ')} ORDER BY n.created_at DESC, n.id DESC LIMIT ${Math.min(+a.limit || 200, 500)}`, ...b);
   const { canManageNote } = await import('./notes-hub.js');
   return { count: rows.length, items: rows.map(n => ({ id: n.id, wex_id: n.wex_id || null, type: n.type, body: n.body, flagged: !!n.flagged, author: n.created_by || null, at: n.created_at,

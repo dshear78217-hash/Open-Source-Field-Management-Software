@@ -37,10 +37,10 @@ const S = await ev(`(async()=>{
   const j=async(u,opt)=>{const r=await fetch(u,{headers:H,...opt}); const t=await r.text(); let d; try{d=JSON.parse(t)}catch{d=t}; if(!r.ok) throw new Error(u+' '+r.status+' '+t.slice(0,300)); return d;};
   const techs=await j('/api/v1/techs'); const tech=techs[0], t2=techs[1]||techs[0];
   const old=await j('/api/v1/on-call?from=2031-03-01&to=2031-06-28'); for (const a of old.assignments) await j('/api/v1/on-call/'+a.id,{method:'DELETE'});
-  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Saguaro Dental (demo)',phone:'5205550711',address:'410 E Demo Blvd',city:'Tucson',state:'AZ',zip:'85705',lat:32.236,lng:-110.96,force_duplicate:true})});
+  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Saguaro Dental (demo)',phone:'5555550711',address:'410 E Demo Blvd',city:'Tucson',state:'AZ',zip:'85705',lat:32.236,lng:-110.96,force_duplicate:true})});
   const loc=(c.locations&&c.locations[0]&&c.locations[0].id)||c.location_id;
   const job=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c.id,location_id:loc,type:'repair',label:'SERVICE CALL',summary:'No cooling, upstairs unit',scheduled_start:'${DATE}T09:00',scheduled_end:'${DATE}T10:30',tech_id:tech.id})});
-  const c2=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Maria Lopez (demo)',phone:'5205550712',address:'2201 N Sample Ave',city:'Tucson',state:'AZ',zip:'85719',lat:32.25,lng:-110.94,force_duplicate:true})});
+  const c2=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Maria Lopez (demo)',phone:'5555550712',address:'2201 N Sample Ave',city:'Tucson',state:'AZ',zip:'85719',lat:32.25,lng:-110.94,force_duplicate:true})});
   const job2=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c2.id,type:'maintenance',label:'MAINTENANCE',summary:'Spring tune-up',scheduled_start:'${DATE}T13:00',scheduled_end:'${DATE}T14:30',tech_id:tech.id})});
   const job3=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c2.id,type:'install',label:'INSTALL',summary:'Mini split install',scheduled_start:'${DATE}T10:00',scheduled_end:'${DATE}T12:00',tech_id:t2.id})});
   await j('/api/v1/on-call',{method:'PUT',body:JSON.stringify({kind:'rotation',start_date:'2031-04-07',rotation:{roster:[t2.id,tech.id]},note:'Weekly rotation (demo)'})});

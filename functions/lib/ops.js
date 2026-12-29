@@ -1,3 +1,4 @@
+import * as LS from './list-sort.js';
 import { BRAND_TITLE } from '../../public/brand.js';
 // Time clock, internal chat (bot-safe compose) and webhook admin. From docs/workflow-brief.md.
 import { must, can, err, audit, one, all, num, actorLabel } from './core.js';
@@ -71,6 +72,23 @@ export async function clockStatus(env, actor, a = {}) {
 /** Hours (punches) and job time (Actual start/end) side by side, per person, for one Arizona day. */
 export async function timeSummary(env, actor, a = {}) {
   must(actor, 'admin');
+  const range = LS.dateRange(a);
+  if (range.active) {
+    const users = await all(env, "SELECT id,name,role FROM users WHERE active=1 AND (role='tech' OR on_schedule=1) ORDER BY name");
+    const today = azDay(nowIso());
+    const out = [];
+    for (const u of users) {
+      const punches = (await all(env, 'SELECT * FROM time_punches WHERE user_id=? ORDER BY at, id', u.id)).filter(p => LS.inRange(p.at, range));
+      const jobs = (await all(env, "SELECT id,actual_start,actual_end FROM jobs WHERE tech_id=? AND actual_start IS NOT NULL", u.id)).filter(j => LS.inRange(j.actual_start, range));
+      const days = new Map();
+      for (const p of punches) { const d = azDay(p.at); if (!days.has(d)) days.set(d, []); days.get(d).push(p); }
+      let clocked = 0;
+      for (const [d, ps] of days) clocked += worked(ps, d === today ? nowIso() : null);
+      const jobMin = jobs.reduce((t, j) => t + (j.actual_end ? Math.round((Date.parse(j.actual_end) - Date.parse(j.actual_start)) / 60000) : 0), 0);
+      out.push({ user_id: u.id, name: u.name, clocked_in: punches.length > 0 && punches[punches.length - 1].type === 'in', worked_min: clocked, job_min: jobMin, jobs: jobs.length, other_min: Math.max(0, clocked - jobMin), punches });
+    }
+    return { date: a.date || today, date_range: range, techs: out };
+  }
   const day = a.date || azDay(nowIso());
   const users = await all(env, "SELECT id,name,role FROM users WHERE active=1 AND (role='tech' OR on_schedule=1) ORDER BY name");
   const out = [];

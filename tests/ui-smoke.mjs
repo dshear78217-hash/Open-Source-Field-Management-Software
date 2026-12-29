@@ -58,7 +58,7 @@ if (await ev(`!!${q('#sk')}`)) { await ev(`${q('#sk')}.click()`); await sleep(80
 ok(await ev(`!${q('.dlg-back')}`), 'skip closes dialog and adds nothing');
 // 5. customers duplicate warning
 await go('#/customers/new');
-await ev(`(()=>{const f=${q('#cf')}; f.name.value='Demo — Maria Sandoval'; f.phone.value='520-555-0141'; f.requestSubmit();})()`); await sleep(2000);
+await ev(`(()=>{const f=${q('#cf')}; f.name.value='Demo — Maria Sandoval'; f.phone.value='555-555-0141'; f.requestSubmit();})()`); await sleep(2000);
 console.log('  customer dialog:', await ev(`${q('.dlg-back')}?.textContent.slice(0,120)||'none'`));
 // 5b. supplier catalog: upload CSV, preview, apply (local test data only)
 await go('#/pricebook?view=catalog');

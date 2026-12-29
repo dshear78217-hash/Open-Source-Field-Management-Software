@@ -3,7 +3,9 @@ import { BRAND_TITLE } from '../../public/brand.js';
 //             (B) optional QuickBooks Online direct sync (OAuth2, idempotent, logged, retryable).
 // Only OFFICE-FINALIZED invoices ever leave the app (status final / sent / paid). Drafts and pending documents never do,
 // and AI agents cannot export or sync anything.
-import { must, err, audit, one, all, num, getDocument, actorLabel } from './core.js';
+import { must, err, audit, one, all, num, getDocument, getWorkflow, stripCost, actorLabel } from './core.js';
+import { computeTotals } from './invoice-math.js';
+import { allIn } from './sql-in.js';
 
 const EXPORTABLE = "('final','sent','partial','paid')";
 const azDate = iso => new Date(Date.parse(iso) - 7 * 3600e3).toISOString().slice(0, 10);
@@ -27,7 +29,8 @@ async function pick(env, kind, a) {
   const from = a.from || '0000-01-01', to = a.to || '9999-12-31', again = a.include_exported === '1' || a.include_exported === true || a.include_exported === 1;
   if (kind === 'invoices') {
     const rows = await all(env, `SELECT id,finalized_at,created_at FROM documents WHERE kind='invoice' AND status IN ${EXPORTABLE} ${again ? '' : 'AND qb_exported_at IS NULL'} ORDER BY id`);
-    return (await Promise.all(rows.filter(r => { const d = azDate(r.finalized_at || r.created_at); return d >= from && d <= to; }).map(r => getDocument(env, { type: 'agent', scopes: ['read'] }, { id: r.id }))));
+    const ids = rows.filter(r => { const d = azDate(r.finalized_at || r.created_at); return d >= from && d <= to; }).map(r => r.id);
+    return loadExportDocs(env, ids);
   }
   if (kind === 'payments') {
     return all(env, `SELECT p.*, c.name customer, d.number invoice_no FROM payments p JOIN customers c ON c.id=p.customer_id JOIN documents d ON d.id=p.document_id
@@ -39,6 +42,34 @@ async function pick(env, kind, a) {
        WHERE substr(c.created_at,1,10)<=? ${again ? '' : 'AND c.qb_exported_at IS NULL'} AND EXISTS (SELECT 1 FROM documents d WHERE d.customer_id=c.id AND d.kind='invoice' AND d.status IN ${EXPORTABLE}) ORDER BY c.name`, to);
   }
   throw err('type must be invoices, customers or payments');
+}
+
+
+// Load the invoices for an export in a handful of batched queries instead of calling getDocument once per
+// invoice (about 8 queries each). With a few hundred finalized invoices the old way passed D1's limit of 1,000
+// queries per request, so the Accounting page and every invoice download failed with a server error.
+// Produces the same fields, in the same order, as getDocument(env, { type: 'agent', scopes: ['read'] }, { id }).
+async function loadExportDocs(env, ids) {
+  if (!ids.length) return [];
+  const docs = await allIn(all, env, ids, (ph, chunk) => [`SELECT d.*, c.name customer, c.phone customer_phone, c.email customer_email, l.address, l.unit, l.city, l.state, l.zip, j.summary job_summary, j.job_number
+    FROM documents d JOIN customers c ON c.id=d.customer_id LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN locations l ON l.id=j.location_id WHERE d.id IN (${ph})`, ...chunk]);
+  const found = new Set(docs.map(d => d.id));
+  const lines = await allIn(all, env, ids, (ph, chunk) => [`SELECT l.*, p.name book_item FROM line_items l LEFT JOIN price_book p ON p.id=l.price_book_id WHERE document_id IN (${ph}) ORDER BY l.id`, ...chunk]);
+  const pays = await allIn(all, env, ids, (ph, chunk) => [`SELECT document_id, id,amount,method,reference,paid_at,recorded_by,provider,provider_payment_id,wallet,mode,status pay_status,refunded_amount FROM payments WHERE document_id IN (${ph}) ORDER BY paid_at, id`, ...chunk]);
+  const wf = await getWorkflow(env);
+  const linesBy = new Map(), paysBy = new Map();
+  for (const l of lines) { stripCost(l); l.line_total = Math.round((+l.qty || 0) * (+l.unit_price || 0) * 100 + 1e-7) / 100; (linesBy.get(l.document_id) || linesBy.set(l.document_id, []).get(l.document_id)).push(l); }
+  for (const p of pays) { const { document_id, ...rest } = p; (paysBy.get(document_id) || paysBy.set(document_id, []).get(document_id)).push(rest); }
+  const byId = new Map();
+  for (const d of docs) {
+    d.lines = linesBy.get(d.id) || [];
+    d.payments = paysBy.get(d.id) || [];
+    const paid = d.payments.reduce((sum, p) => sum + p.amount - (+p.refunded_amount || 0), 0);
+    d.totals = computeTotals(d.lines, d, wf.card_surcharge_pct, paid);
+    d.job_no = d.job_number || null;
+    byId.set(d.id, d);
+  }
+  return ids.filter(id => found.has(id)).map(id => byId.get(id));
 }
 
 // ------------------------------ file builders ------------------------------

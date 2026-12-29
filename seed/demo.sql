@@ -4,23 +4,23 @@ INSERT INTO trucks (id,name,vehicle_no,plate) VALUES
  (1,'Truck 1','DEMO-01','FAKE001'),(2,'Truck 2','DEMO-02','FAKE002'),(3,'Truck 3','DEMO-03','FAKE003'),
  (4,'Truck 4','DEMO-04','FAKE004'),(5,'Truck 5','DEMO-05','FAKE005'),(6,'Truck 6','DEMO-06','FAKE006');
 INSERT INTO users (id,email,name,role,phone,truck_id,skills) VALUES
- (1,'office@example.com','Demo Office','admin','520-555-0100',NULL,NULL),
- (2,'alex.tech@example.com','Alex Rivera (demo)','tech','520-555-0101',1,'repair,maintenance,swamp_cooler,emergency'),
- (3,'sam.tech@example.com','Sam Ortiz (demo)','tech','520-555-0102',2,'repair,maintenance,install,emergency,commercial'),
- (4,'jordan.tech@example.com','Jordan Lee (demo)','tech','520-555-0103',3,'repair,maintenance,commercial'),
- (5,'casey.tech@example.com','Casey Nguyen (demo)','tech','520-555-0104',4,'water_heater,repair,maintenance'),
- (6,'riley.tech@example.com','Riley Brooks (demo)','tech','520-555-0105',5,'install,maintenance,swamp_cooler');
+ (1,'office@example.com','Demo Office','admin','555-555-0100',NULL,NULL),
+ (2,'alex.tech@example.com','Alex Rivera (demo)','tech','555-555-0101',1,'repair,maintenance,swamp_cooler,emergency'),
+ (3,'sam.tech@example.com','Sam Ortiz (demo)','tech','555-555-0102',2,'repair,maintenance,install,emergency,commercial'),
+ (4,'jordan.tech@example.com','Jordan Lee (demo)','tech','555-555-0103',3,'repair,maintenance,commercial'),
+ (5,'casey.tech@example.com','Casey Nguyen (demo)','tech','555-555-0104',4,'water_heater,repair,maintenance'),
+ (6,'riley.tech@example.com','Riley Brooks (demo)','tech','555-555-0105',5,'install,maintenance,swamp_cooler');
 INSERT INTO customers (id,name,phone,email,notes) VALUES
- (1,'Demo – Maria Sandoval','520-555-0141','maria@example.com','Prefers text. Dog in yard.'),
- (2,'Demo – Desert Bloom Dental (commercial)','520-555-0142','frontdesk@example.com','After-hours access via side door.'),
- (3,'Demo – Tom & Linda Hart','520-555-0143','hart@example.com',NULL),
- (4,'Demo – Rosa Delgado','520-555-0144',NULL,'Elderly; call 30 min ahead.'),
- (5,'Demo – Saguaro Ridge Apartments','520-555-0145','mgr@example.com','Manager on site 8-4.'),
- (6,'Demo – Kevin Patel','520-555-0146','kevin@example.com',NULL),
- (7,'Demo – Wendy Cho','520-555-0147',NULL,NULL),
- (8,'Demo – Old Pueblo Bakery (commercial)','520-555-0148','owner@example.com','Walk-in cooler is not ours.'),
- (9,'Demo – Priya Raman','520-555-0149','priya@example.com',NULL),
- (10,'Demo – Sunrise Property Management (billing contact)','520-555-0150','pm@example.com','Property manager; tenants call separately.');
+ (1,'Demo – Maria Sandoval','555-555-0141','maria@example.com','Prefers text. Dog in yard.'),
+ (2,'Demo – Desert Bloom Dental (commercial)','555-555-0142','frontdesk@example.com','After-hours access via side door.'),
+ (3,'Demo – Tom & Linda Hart','555-555-0143','hart@example.com',NULL),
+ (4,'Demo – Rosa Delgado','555-555-0144',NULL,'Elderly; call 30 min ahead.'),
+ (5,'Demo – Saguaro Ridge Apartments','555-555-0145','mgr@example.com','Manager on site 8-4.'),
+ (6,'Demo – Kevin Patel','555-555-0146','kevin@example.com',NULL),
+ (7,'Demo – Wendy Cho','555-555-0147',NULL,NULL),
+ (8,'Demo – Old Pueblo Bakery (commercial)','555-555-0148','owner@example.com','Walk-in cooler is not ours.'),
+ (9,'Demo – Priya Raman','555-555-0149','priya@example.com',NULL),
+ (10,'Demo – Sunrise Property Management (billing contact)','555-555-0150','pm@example.com','Property manager; tenants call separately.');
 INSERT INTO locations (id,customer_id,label,address,city,zip,lat,lng) VALUES
  (1,1,'Home','100 E Demo St','Tucson','85705',32.2730,-110.9690),
  (2,2,'Office','200 N Sample Ave','Tucson','85716',32.2410,-110.9210),
@@ -62,7 +62,7 @@ INSERT INTO jobs (id,customer_id,location_id,type,priority,status,summary,schedu
  (9,3,3,'repair','normal','idle','Follow-up: replace inducer motor',date('now','-7 hours','+1 day')||'T09:00',date('now','-7 hours','+1 day')||'T11:00',3,2,NULL,'SERVICE CALL',0,NULL,NULL,NULL,NULL),
  -- Work queue: service requests that have no date/tech yet
  (10,9,9,'repair','normal','idle','A/C running but not cooling',NULL,NULL,NULL,NULL,NULL,'SERVICE CALL',0,NULL,NULL,NULL,NULL),
- (11,10,10,'install','normal','idle','Quote: replace 3-ton split system (tenant unit 4B)',NULL,NULL,NULL,NULL,NULL,'PROPOSAL',0,NULL,NULL,'Demo – Dana Whitfield (tenant)','520-555-0188');
+ (11,10,10,'install','normal','idle','Quote: replace 3-ton split system (tenant unit 4B)',NULL,NULL,NULL,NULL,NULL,'PROPOSAL',0,NULL,NULL,'Demo – Dana Whitfield (tenant)','555-555-0188');
 INSERT INTO job_events (job_id,status,note,source,user_id,at,lat,lng,accuracy_m) VALUES
  (1,'idle','Appointment created','office',1,strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 days'),NULL,NULL,NULL),
  (1,'en_route',NULL,'tech',2,strftime('%Y-%m-%dT%H:%M:%SZ','now','-4 hours'),32.25,-110.95,12),
@@ -127,10 +127,10 @@ INSERT INTO checklists (id,name,applies_to_types,items) VALUES
 INSERT INTO job_checklists (job_id,checklist_id) VALUES (1,1),(8,1);
 
 INSERT INTO customers (id,name,phone,email,notes) VALUES
- (11,'Demo – J2 Design Studio (commercial)','520-555-0151','office@j2-demo.example','Two older rooftop and split systems.'),
- (12,'Demo – Summit Property Group (property manager)','520-555-0152','dispatch@summit-demo.example','Bill the property manager; tenants schedule access.'),
- (13,'Demo – Biggs Residence','520-555-0153',NULL,'Home line only on file.'),
- (14,'Demo – Merritt Realty (property manager)','520-555-0154','ops@merritt-demo.example','Bill Merritt; call the on-site contact for access.');
+ (11,'Demo – K9 Design Studio (commercial)','555-555-0151','office@k9-demo.example','Two older rooftop and split systems.'),
+ (12,'Demo – Sample Property Group (property manager)','555-555-0152','dispatch@sample-demo.example','Bill the property manager; tenants schedule access.'),
+ (13,'Demo – Biggs Residence','555-555-0153',NULL,'Home line only on file.'),
+ (14,'Demo – Northco Realty (property manager)','555-555-0154','ops@northco-demo.example','Bill Northco; call the on-site contact for access.');
 INSERT INTO locations (id,customer_id,label,address,city,zip,lat,lng,gate_code) VALUES
  (11,11,'Studio','700 E Fakeway Blvd','Tucson','85719',32.2451,-110.9420,NULL),
  (12,12,'Unit 214','800 N Placeholder Ct #214','Tucson','85712',32.2540,-110.9020,'Gate 2290# (DEMO)'),
@@ -148,24 +148,24 @@ INSERT INTO job_events (job_id,status,note,source,user_id,at) VALUES
  (15,'idle','Service request created by user:office@example.com','office',1,strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 minutes'));
 INSERT INTO job_checklists (job_id,checklist_id) VALUES (12,1);
 INSERT INTO contacts (customer_id,location_id,job_id,role,name,phone,email,notes) VALUES
- (11,11,12,'on_site','Demo – Front Desk (J2)','520-555-0161',NULL,'Opens the door'),
- (12,12,13,'tenant','Demo – Dana Whitfield (tenant)','520-555-0188',NULL,'Works nights; text first'),
- (12,12,13,'property_manager','Demo – Pat Ellison (Summit PM)','520-555-0162','pat@summit-demo.example','Approves charges over $300'),
+ (11,11,12,'on_site','Demo – Front Desk (J2)','555-555-0161',NULL,'Opens the door'),
+ (12,12,13,'tenant','Demo – Dana Whitfield (tenant)','555-555-0188',NULL,'Works nights; text first'),
+ (12,12,13,'property_manager','Demo – Pat Ellison (Sample PM)','555-555-0162','pat@sample-demo.example','Approves charges over $300'),
  (13,13,14,'spouse','Demo – Christina Biggs',NULL,NULL,'NO NUMBER ON FILE: ask William'),
- (13,13,14,'customer','Demo – William (Bill) Biggs','520-555-0163',NULL,'Cell'),
- (14,14,15,'property_manager','Demo – Morgan Reyes (Merritt PM)','520-555-0164','morgan@merritt-demo.example',NULL),
- (14,14,15,'tenant','Demo – Lee Tran (tenant, apt 7)','520-555-0165',NULL,'Home after 5 PM'),
- (10,10,11,'tenant','Demo – Dana Whitfield (tenant)','520-555-0188',NULL,'Unit 4B'),
- (5,5,6,'on_site','Demo – Site Manager (Saguaro Ridge)','520-555-0166',NULL,'On site 8-4');
+ (13,13,14,'customer','Demo – William (Bill) Biggs','555-555-0163',NULL,'Cell'),
+ (14,14,15,'property_manager','Demo – Morgan Reyes (Northco PM)','555-555-0164','morgan@northco-demo.example',NULL),
+ (14,14,15,'tenant','Demo – Lee Tran (tenant, apt 7)','555-555-0165',NULL,'Home after 5 PM'),
+ (10,10,11,'tenant','Demo – Dana Whitfield (tenant)','555-555-0188',NULL,'Unit 4B'),
+ (5,5,6,'on_site','Demo – Site Manager (Saguaro Ridge)','555-555-0166',NULL,'On site 8-4');
 INSERT INTO notes (customer_id,location_id,job_id,type,body,flagged,created_by) VALUES
  (11,11,12,'initial_call','Seasonal checkups on both systems. Older Rheem may have a bad inducer motor. Window 10 to 12:30.',0,'user:office@example.com'),
- (12,12,13,'initial_call','Tenant Dana (520-555-0188) says AC runs but is warm. PM Pat approves up to $300. Lockbox 4417.',0,'user:office@example.com'),
+ (12,12,13,'initial_call','Tenant Dana (555-555-0188) says AC runs but is warm. PM Pat approves up to $300. Lockbox 4417.',0,'user:office@example.com'),
  (13,13,14,'initial_call','Switchover from heat pump to gas split. Call William; Christina has no number on file.',0,'user:office@example.com'),
- (14,14,15,'initial_call','Merritt PM Morgan asks for same-day if possible. Tenant Lee home after 5.',0,'user:office@example.com');
+ (14,14,15,'initial_call','Northco PM Morgan asks for same-day if possible. Tenant Lee home after 5.',0,'user:office@example.com');
 INSERT INTO chat_threads (id,title) VALUES (1,'Dispatch (office + techs)'),(2,'Sam and Alex'),(3,'Shop announcements');
 INSERT INTO chat_members (thread_id,user_id) VALUES (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(2,1),(2,2),(3,1),(3,2),(3,3),(3,4),(3,5),(3,6);
 INSERT INTO chat_messages (thread_id,sender_type,sender_user_id,sender_name,body,status,approved_by,sent_at) VALUES
- (2,'user',1,'Demo Office','Alex, the Merritt call may be same-day. Can you take it after the Hart job?','sent','office@example.com',strftime('%Y-%m-%dT%H:%M:%SZ','now','-40 minutes')),
+ (2,'user',1,'Demo Office','Alex, the Northco call may be same-day. Can you take it after the Hart job?','sent','office@example.com',strftime('%Y-%m-%dT%H:%M:%SZ','now','-40 minutes')),
  (2,'user',2,'Alex Rivera (demo)','Yes, I can be there by 2.','sent','alex.tech@example.com',strftime('%Y-%m-%dT%H:%M:%SZ','now','-35 minutes')),
  (3,'user',1,'Demo Office','Reminder: fall gas split inspections start Monday.','sent','office@example.com',strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 days'));
 INSERT INTO time_punches (user_id,type,at,lat,lng,at_shop,source) VALUES
@@ -206,16 +206,16 @@ UPDATE customers SET customer_type='commercial', tags='Food service,Priority', p
 UPDATE customers SET customer_type='residential', preferred_payment='card', preferred_contact='email', customer_since='2025-09-01' WHERE id=9;
 UPDATE customers SET customer_type='property_manager', tags='PM,Net 30', preferred_payment='check', preferred_contact='email', customer_since='2022-01-15' WHERE id=10;
 UPDATE customers SET customer_type='commercial', tags='Older systems', preferred_payment='check', preferred_contact='call', customer_since='2024-03-01' WHERE id=11;
-UPDATE customers SET customer_type='property_manager', tags='PM,Priority,Net 15,Approves over $300', preferred_payment='check', preferred_contact='email', customer_since='2020-09-01', custom_fields='{"Approval limit":"$300 without a call","Billing email":"ap@summit-demo.example","Vendor #":"V-2290"}' WHERE id=12;
+UPDATE customers SET customer_type='property_manager', tags='PM,Priority,Net 15,Approves over $300', preferred_payment='check', preferred_contact='email', customer_since='2020-09-01', custom_fields='{"Approval limit":"$300 without a call","Billing email":"ap@sample-demo.example","Vendor #":"V-2290"}' WHERE id=12;
 UPDATE customers SET customer_type='residential', tags='Switchover 2026', preferred_payment='check', preferred_contact='call', customer_since='2026-10-01' WHERE id=13;
 UPDATE customers SET customer_type='property_manager', tags='PM,Same-day requests', preferred_payment='check', preferred_contact='text', customer_since='2023-02-01' WHERE id=14;
 INSERT INTO customers (id,name,phone,email,notes,customer_type,tags,preferred_payment,preferred_contact,managed_by,bill_to_managed,customer_since,custom_fields) VALUES
- (15,'Demo – Ortega Duplex LLC (owner, managed by Summit)','520-555-0171',NULL,'Owner never calls. Everything goes through Summit.','residential','Rental,Owner',NULL,'email',12,1,'2021-01-01','{"Units":"2"}'),
- (16,'Demo – Hendricks Family Trust (owner, managed by Summit)','520-555-0172',NULL,NULL,'residential','Rental,Owner',NULL,'email',12,1,'2022-06-01',NULL),
- (17,'Demo – Palo Verde Townhomes HOA (managed by Summit)','520-555-0173',NULL,'Shared mechanical room behind unit 5.','commercial','HOA,Common areas',NULL,'email',12,1,'2023-08-01',NULL),
- (18,'Demo – Lopez Rental (owner, managed by Sunrise)','520-555-0174',NULL,NULL,'residential','Rental,Owner','check','email',10,1,'2024-01-01',NULL),
- (19,'Demo – Caldwell Condo (owner, managed by Merritt)','520-555-0175',NULL,NULL,'residential','Rental,Owner','check','text',14,1,'2024-05-01',NULL),
- (20,'Demo – Hal Brennan','520-555-0176',NULL,'Refused to pay twice.','residential','Do not service','card','call',NULL,0,'2025-03-01',NULL);
+ (15,'Demo – Ortega Duplex LLC (owner, managed by Sample)','555-555-0171',NULL,'Owner never calls. Everything goes through Sample.','residential','Rental,Owner',NULL,'email',12,1,'2021-01-01','{"Units":"2"}'),
+ (16,'Demo – Hendricks Family Trust (owner, managed by Sample)','555-555-0172',NULL,NULL,'residential','Rental,Owner',NULL,'email',12,1,'2022-06-01',NULL),
+ (17,'Demo – Palo Verde Townhomes HOA (managed by Sample)','555-555-0173',NULL,'Shared mechanical room behind unit 5.','commercial','HOA,Common areas',NULL,'email',12,1,'2023-08-01',NULL),
+ (18,'Demo – Lopez Rental (owner, managed by Sunrise)','555-555-0174',NULL,NULL,'residential','Rental,Owner','check','email',10,1,'2024-01-01',NULL),
+ (19,'Demo – Caldwell Condo (owner, managed by Northco)','555-555-0175',NULL,NULL,'residential','Rental,Owner','check','text',14,1,'2024-05-01',NULL),
+ (20,'Demo – Hal Brennan','555-555-0176',NULL,'Refused to pay twice.','residential','Do not service','card','call',NULL,0,'2025-03-01',NULL);
 UPDATE customers SET do_not_service=1, alert_note='DO NOT SERVICE. Abusive to techs, refused payment twice (March 2026). Office decision only: send to the office.' WHERE id=20;
 INSERT INTO locations (id,customer_id,label,address,city,zip,lat,lng,access_code,access_notes,property_type) VALUES
  (30,12,'Unit 3B','800 N Placeholder Ct #3B','Tucson','85712',32.2541,-110.9021,'Lockbox 5521 (DEMO)','Tenant home after 5.','apartment'),
@@ -255,20 +255,20 @@ INSERT INTO equipment (location_id,unit_type,brand,model,serial,install_date,war
  (36,'Swamp cooler','Champion','4800','DEMO-SN-36A','2016-04-04','2018-04-04','n/a',NULL,NULL),
  (37,'Split A/C','Goodman','GSX130361','DEMO-SN-37A','2022-08-08','2032-08-08','16x20x1','R-410A',3);
 INSERT INTO contacts (customer_id,location_id,job_id,role,name,phone,email,notes,preferred_contact) VALUES
- (1,1,NULL,'customer','Maria Sandoval','520-555-0141','maria@example.com','Text only, she is at work until 5','text'),
- (1,1,NULL,'spouse','Daniel Sandoval','520-555-0177',NULL,'Can let us in','call'),
- (2,2,NULL,'on_site','Dr. Imani (office manager)','520-555-0142','frontdesk@example.com','Open at 7:30','call'),
- (4,4,NULL,'other','Elena Delgado (daughter)','520-555-0178','elena@example.com','Calls ahead for her mom','text'),
- (5,5,NULL,'on_site','Marcus (leasing manager)','520-555-0145','mgr@example.com','On site 8-4','call'),
- (12,NULL,NULL,'billing','Summit AP','520-555-0163','ap@summit-demo.example','Send invoices here. Net 15.','email'),
- (12,30,NULL,'tenant','Marcus Bell (tenant)','520-555-0189','mbell@example.com','Home after 5','text'),
- (12,31,NULL,'on_site','Lena (maintenance super)','520-555-0190',NULL,'Has the clubhouse key','call'),
- (15,32,NULL,'tenant','Priscilla Gomez (tenant, Unit A)','520-555-0191',NULL,NULL,'text'),
- (15,33,NULL,'tenant','Raj Mehta (tenant, Unit B)','520-555-0192','raj@example.com',NULL,'email'),
- (16,34,NULL,'tenant','Claire Dunn (tenant)','520-555-0193',NULL,NULL,'call'),
- (17,35,NULL,'on_site','HOA board: Walt','520-555-0194',NULL,'Mechanical room access','call'),
- (10,NULL,NULL,'property_manager','Sunrise dispatch','520-555-0150','pm@example.com',NULL,'email'),
- (18,36,NULL,'tenant','Kim Lopez-Reyes (tenant)','520-555-0195',NULL,NULL,'text');
+ (1,1,NULL,'customer','Maria Sandoval','555-555-0141','maria@example.com','Text only, she is at work until 5','text'),
+ (1,1,NULL,'spouse','Daniel Sandoval','555-555-0177',NULL,'Can let us in','call'),
+ (2,2,NULL,'on_site','Dr. Imani (office manager)','555-555-0142','frontdesk@example.com','Open at 7:30','call'),
+ (4,4,NULL,'other','Elena Delgado (daughter)','555-555-0178','elena@example.com','Calls ahead for her mom','text'),
+ (5,5,NULL,'on_site','Marcus (leasing manager)','555-555-0145','mgr@example.com','On site 8-4','call'),
+ (12,NULL,NULL,'billing','Sample AP','555-555-0163','ap@sample-demo.example','Send invoices here. Net 15.','email'),
+ (12,30,NULL,'tenant','Marcus Bell (tenant)','555-555-0189','mbell@example.com','Home after 5','text'),
+ (12,31,NULL,'on_site','Lena (maintenance super)','555-555-0190',NULL,'Has the clubhouse key','call'),
+ (15,32,NULL,'tenant','Priscilla Gomez (tenant, Unit A)','555-555-0191',NULL,NULL,'text'),
+ (15,33,NULL,'tenant','Raj Mehta (tenant, Unit B)','555-555-0192','raj@example.com',NULL,'email'),
+ (16,34,NULL,'tenant','Claire Dunn (tenant)','555-555-0193',NULL,NULL,'call'),
+ (17,35,NULL,'on_site','HOA board: Walt','555-555-0194',NULL,'Mechanical room access','call'),
+ (10,NULL,NULL,'property_manager','Sunrise dispatch','555-555-0150','pm@example.com',NULL,'email'),
+ (18,36,NULL,'tenant','Kim Lopez-Reyes (tenant)','555-555-0195',NULL,NULL,'text');
 -- history: completed jobs (service history per unit), documents, payments, notes, messages, photos
 INSERT INTO jobs (id,customer_id,location_id,type,priority,status,job_status,summary,scheduled_start,scheduled_end,tech_id,truck_id,label,actual_start,actual_end,created_at) VALUES
  (18,1,1,'maintenance','normal','complete','closed','Spring tune-up, heat pump + air handler',date('now','-7 hours','-210 days')||'T09:00',date('now','-7 hours','-210 days')||'T10:30',2,1,'SYSTEM CHECKUP',strftime('%Y-%m-%dT%H:%M:%SZ','now','-210 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-210 days','+90 minutes'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-215 days')),
@@ -295,8 +295,8 @@ INSERT INTO job_photos (job_id,filename,kind,note,equipment_id) SELECT 24,'lenno
 INSERT INTO documents (id,kind,number,job_id,customer_id,status,tax_rate,notes,pay_method,finalized_at,created_at) VALUES
  (5,'invoice','I-31418-1',18,1,'paid',8.7,'Spring tune-up. Entered By Work Flow.','check',strftime('%Y-%m-%dT%H:%M:%SZ','now','-209 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-209 days')),
  (6,'invoice','I-31420-1',20,2,'paid',8.7,'Belt and contactor.','card',strftime('%Y-%m-%dT%H:%M:%SZ','now','-129 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-129 days')),
- (7,'invoice','I-31423-1',23,12,'final',8.7,'Boiler circulator pump swap. Bill to Summit AP.','check',strftime('%Y-%m-%dT%H:%M:%SZ','now','-44 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-44 days')),
- (8,'invoice','I-31424-1',24,15,'sent',8.7,'Unit A diagnostic. Billed to Summit.','check',strftime('%Y-%m-%dT%H:%M:%SZ','now','-19 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-19 days')),
+ (7,'invoice','I-31423-1',23,12,'final',8.7,'Boiler circulator pump swap. Bill to Sample AP.','check',strftime('%Y-%m-%dT%H:%M:%SZ','now','-44 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-44 days')),
+ (8,'invoice','I-31424-1',24,15,'sent',8.7,'Unit A diagnostic. Billed to Sample.','check',strftime('%Y-%m-%dT%H:%M:%SZ','now','-19 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-19 days')),
  (9,'invoice','I-31421-1',21,7,'paid',0,'R-22 recharge. Entered By Work Flow.','cash',strftime('%Y-%m-%dT%H:%M:%SZ','now','-59 days'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-59 days')),
  (10,'estimate','P-31421-1',21,7,'sent',0,'Replacement proposal after R-22 leak.',NULL,NULL,strftime('%Y-%m-%dT%H:%M:%SZ','now','-58 days'));
 INSERT INTO line_items (document_id,description,qty,unit_price,taxable,price_book_id,price_tier) VALUES

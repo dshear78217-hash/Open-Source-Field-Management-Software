@@ -9,7 +9,7 @@ check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "
 H='content-type: application/json'
 post() { curl -s -H "$H" "${@:2}" -d "$1"; }
 
-CUST=$(post '{"name":"Numbering Test Co","phone":"5205550199","address":"1 Test Ave","city":"Tucson"}' $A/customers)
+CUST=$(post '{"name":"Numbering Test Co","phone":"5555550199","address":"1 Test Ave","city":"Tucson"}' $A/customers)
 CID=$(echo "$CUST" | j 'd.get("id") or d.get("customer_id") or (d.get("error") and "")')
 if [ -z "$CID" ]; then echo "FAIL could not create customer: $CUST"; exit 1; fi
 # Duplicate warning may 409 if rerun; try force

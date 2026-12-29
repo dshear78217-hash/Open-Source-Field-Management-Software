@@ -111,7 +111,7 @@ curl -s -X POST "$API/documents/7/finalize" -H "$AUTH"      # -> 403 (office onl
 # Price book search is unambiguous: SKU, aliases ("ser" = Service Call/Diagnostic); ambiguous names return 409, never a guess
 curl -s "$API/price-book?q=ser" -H "$AUTH"
 # Contacts + access code live on the job, not in notes
-curl -s "$API/jobs/12/contacts" -H "$AUTH" -H 'content-type: application/json' -d '{"role":"tenant","name":"Dana","phone":"520-555-0188"}'
+curl -s "$API/jobs/12/contacts" -H "$AUTH" -H 'content-type: application/json' -d '{"role":"tenant","name":"Dana","phone":"555-555-0188"}'
 # Parts: one call makes the Part Order / Awaiting Equipment flag with model, serial, part number
 curl -s "$API/jobs/12/part-request" -H "$AUTH" -H 'content-type: application/json' -d '{"type":"Part Order","model":"X","serial":"Y","part_number":"Z"}'
 ```
@@ -157,7 +157,7 @@ overwrite someone else's change.
 ## 9. Numbers
 Jobs get a unique number like `J-10001` the first time they are created (including by the WEX import). It is assigned by a server-side counter, never by the client, never changes and is never reused.
 Invoices and proposals are labelled from their job: `INV-10001`, then `INV-10001-2`, `INV-10001-3`; proposals `EST-10001`, `EST-10001-2`. Documents imported from WEX keep **both** labels:
-our `INV-` / `EST-` label (`number`) and the WEX number (`wex_number`, for example `I-31364-1` or `P-31364-1`). Both are shown on the document and the job.
+our `INV-` / `EST-` label (`number`) and the WEX number (`wex_number`, for example `I-10001-1` or `P-31364-1`). Both are shown on the document and the job.
 
 ## 10. WEX import: `POST /api/v1/import/wex` (MCP `import_wex`, scope `import`)
 Add/merge only. The import **never deletes** a record, **never blanks** a field (a missing, null or empty value is ignored), never overwrites notes (they are appended and de-duplicated), and is idempotent: send the same payload twice and the second run changes nothing.
@@ -170,6 +170,161 @@ Send batches (about 25 jobs, 100 price book items or 50 customers per call): eac
 - `report.records[]`: every create/update with `fields: [{field, from, to}]` (capped at 400; `report.truncated` says if it was cut). Access and gate codes are shown only as `"(set)"`, never their values.
 - `unmatched_staff[]`: staff names or WEX ids that matched no user (`reason` says why, `jobs` lists where they were used). Nobody is created for them unless you opt in (below).
 - `warnings[]` (e.g. WEX total differs from the FSM total, status behind the FSM status, techs on a job that were not in the payload and were left alone), `unmapped` (statuses/types/customer types we could not map) and `errors[]` (per record; a live import is all-or-nothing (any validation error returns 400 and writes nothing; send the whole batch again). dry_run still reports every error).
+
+### Service Queue and `queue_hold` (v40.23.0)
+Non-emergency maintenance / system-checkup jobs with no active visit and no appointment are left out of the active Service Queue and its counts. They remain available under **Upcoming maintenance** (`GET /work-queue?filter=upcoming`, also returned as `upcoming`). Once a visit exists or an appointment is set, the job is no longer automatically deferred as maintenance.
+Each `jobs[]` item may optionally set `queue_hold`: `true` keeps that job out of the Service Queue; `false` releases the hold and uses normal queue behavior even for unscheduled maintenance; omitted or `null` leaves the stored value unchanged. New jobs default to automatic behavior. Requires migration `0040_job_queue_hold.sql`.
+
+### Maintenance plans and pending service requests (v40.23.1)
+Send top-level plans[] (alias agreements[], never both): wex_id (optional), customer_wex_id, plan_name, price, start_date (YYYY-MM-DD), summer_window (04–09), winter_window (10–03), active, and optional location_wex_id. Plans upsert by their wex_id; without one, by customer_wex_id + plan_name. A new wex_id creates a separate plan, except that it can attach to a matching previously untagged plan for the same term. One currently active plan per customer; send active: false to end a plan. Omitted or null fields leave existing values unchanged. Nothing is deleted. plans[].wex_id requires migration 0041_agreement_wex_id.sql.
+Results are in counts.plans (created, updated, changed, unchanged) and report.records. Unknown plan names are saved as sent and listed in unmapped.plan_names and warnings[].
+Link a job with jobs[].plan_wex_id or jobs[].plan (a plan name, or an object with plan_name or wex_id). The plan must belong to the same customer and may be in the same batch. This sets jobs.agreement_id.
+
+    {"plans":[{"wex_id":"PLAN-100","customer_wex_id":"CUST-100","plan_name":"PPP","price":199,"start_date":"2026-12-01","summer_window":"04","winter_window":"10","active":true}],"jobs":[{"wex_id":"JOB-100","customer_wex_id":"CUST-100","type":"system checkup","summary":"Spring System Checkup","plan_wex_id":"PLAN-100"}]}
+
+To put a pending service request on an existing job, send only that job's wex_id plus visits[] with status "requested" (or "pending") and no date, time, or technician. Optional fields: wex_request_id, notes (or note), duration_min, visit_type. Use a stable wex_request_id. Without it, the importer matches by visit_key, else by the note, else one default request per job. Resending updates the same visit and does not reset a visit already scheduled in FSM.
+
+    {"jobs":[{"wex_id":"JOB-10001","visits":[{"status":"requested","wex_request_id":"SR-100","notes":"Customer requested a return visit","duration_min":90}]}]}
+
+A job with a pending unscheduled visit appears in the active Service Queue regardless of job or technician status, unless queue_hold is true. Schedule it with POST /jobs/{id}/place and the queue item's visit_id; the same visit is updated.
+
+
+### Job work-date sorting and original creation dates (v40.28.0)
+- Job lists default to the latest work date first. The work date is the earliest active dated visit (job_visits.sched_date), otherwise jobs.scheduled_start, otherwise jobs.created_at. Dates are Arizona calendar days. Ties use the numeric WEX job number, then the internal id, in the same direction as the dates (higher first by default). This applies to imported and FSM-created jobs.
+- GET /jobs?sort=work_desc (default) or work_asc. GET /work-queue (including Upcoming maintenance) uses the same default as of v40.28.1 and also accepts sort=work_asc or sort=priority for emergencies first. Existing sorts remain available: newest and oldest sort by created date. GET /jobs date_field accepts scheduled, work or created.
+- Optional POST /api/v1/import/wex jobs[].created_at: ISO datetime or YYYY-MM-DD. Saved on insert and update, stored as UTC whole seconds. Date-only and timezone-free values are Arizona time. Omitted means unchanged. Invalid and future dates are rejected. Dry runs report the old and new values.
+- Optional top-level update_only: true, or jobs[].update_only: true, rejects a job that does not already exist instead of creating it. This flag applies to jobs only.
+
+### Job labels and WEX appointment ids (v40.28.0)
+- jobs[].type, jobs[].job_type and jobs[].label accept OVERTIME CALL, CALLBACK and MEASURE DUCT (case-insensitive). These are stored as jobs.type = repair and the corresponding jobs.label, matching existing records. If type is repair and one of these three labels is also sent, the explicit label is saved. Send visits[].visit_type to set the visit's own type; changing a job label alone does not change existing visits.
+- Optional jobs[].visits[].wex_id: the WEX appointment id, a string or integer, unique within that job. An exact saved id matches first, even if the visit was rescheduled. If no saved id matches, the import adopts an active visit with the same date and start only if that visit has no wex_id. Otherwise it creates a separate visit. Omitted, null or empty wex_id keeps the previous matching by visit_key, else date + start.
+- When a previously merged visit is first adopted and the same request creates another appointment in that window, a technician assigned only to the new appointment moves to that new visit, provided the adopted visit also lists its technicians. Job-level technicians are unchanged. Dry runs report this as techs_moved. Send both appointments together.
+- Requires add-only migration 0047_job_visit_wex_id.sql. GET /jobs/{id} returns visits[].wex_id. GET /jobs?label=OVERTIME%20CALL filters by job label; the Jobs page offers the same filter.
+
+### Schedule card and customer profile contacts (v40.27.0)
+- Schedule cards, schedule lists and technician day cards show one phone number, in this order: tenant, maintenance contact, property manager, main contact. The tenant number comes from the job's tenant_phone, saved tenant contacts, or an explicitly labeled tenant number in that job's notes.
+- A small suffix identifies the number: -tenant, -maintenance, -manager or -homeowner. The main customer's role can be saved in customers.main_contact_role. Otherwise, customer_type property_manager means manager and residential means homeowner (unless the residential type was only guessed from the name). Commercial and unknown types have no suffix.
+- Customer → Edit → Contacts edits the name and phone of the main contact, tenant, maintenance contact and property manager. Tenant and property manager use existing contacts rows. Main contact name and role and maintenance contact use the new customer columns from migration 0046_customer_profile_contacts.sql.
+- WEX import: customers[] accepts main_contact {name, phone, role}, tenant {name, phone, location_wex_id?}, maintenance_contact {name, phone} and property_manager {name, phone, location_wex_id?}. jobs[] accepts tenant_name and tenant_phone. Existing customers[].customer_type and customers[].contacts[] are still supported.
+
+### Service windows, contract details and cancellation (v40.26.0)
+These fields require migration 0045_plan_service_windows.sql. Until it is applied, existing plans work as before and imports sending the new fields are rejected.
+- windows[]: 1–4 objects with start_month and end_month as whole numbers 1–12, inclusive. The end can wrap into the next year, for example {"start_month":11,"end_month":1}. Windows must start in different months. Optional job_name helps match linked jobs. service_windows[] is accepted as an alias. Sending windows replaces the whole list.
+- summer_window and winter_window are derived from the first window starting in Apr–Sep and Oct–Mar, respectively; a season with no window is null. Legacy plans without windows keep their previous behavior.
+- visits_per_year becomes the number of windows when windows are sent, unless the import also sends visits_per_year.
+- next_visit_due is the start of the next window after the last completed visit. A current window remains due until its end if no visit has completed it. Alerts use alert_days before that date. Linked jobs show the window, such as Mar–Apr.
+- annual_price is the full yearly price; contract_total is the actual, possibly prorated, contract amount. Neither changes price on an existing plan. Pricing tiers are unchanged.
+- billing_terms: annual, one_time, monthly, quarterly, semiannual, per_visit, or other free text. WEX text such as "Agreements are 1 year periods, and are paid annually." maps to annual. If billing_terms is absent, plan_template_payment_schedule_options (for example ["One Time"]) is used for a plan that has no billing terms.
+- status: active, upcoming, expired or cancelled (WEX Current, Future, Expired and Cancelled are also accepted). cancelled makes the plan inactive. cancelled_at (alias date_canceled) is a date; if omitted, today's date is used. Send status: active to reactivate a cancelled plan.
+
+    {"plans":[{"wex_id":"PLAN-100","customer_wex_id":"CUST-100","plan_name":"PPP","start_date":"2026-12-01","windows":[{"start_month":3,"end_month":4},{"start_month":11,"end_month":1}],"annual_price":298,"contract_total":149,"billing_terms":"annual"}]}
+
+    {"plans":[{"wex_id":"PLAN-100","customer_wex_id":"CUST-100","plan_name":"PPP","status":"cancelled","cancelled_at":"2026-12-20"}]}
+
+### Plan history, future plans and expiration (v40.24.0)
+Give every WEX plan, including renewals, its own wex_id. Different wex_id values create separate plans even when the customer and plan name are the same. A customer can have only one currently active plan, and any number of expired or upcoming plans.
+- start_date: optional YYYY-MM-DD. Omitted, null or empty stores null on a new plan and leaves an existing plan unchanged.
+- end_date: optional YYYY-MM-DD expiration date, inclusive. Requires migration 0042_agreement_end_date.sql.
+- visits_per_year: optional whole number from 1 to 365. New plans default to 2; omitted on an update leaves the value unchanged.
+- active remains the enabled/disabled flag. The effective status is computed from the Arizona date: upcoming before start_date; expired when end_date is before today or active is false; otherwise active. Only currently active plans give plan pricing.
+GET /agreements?include_all=1 returns active, upcoming and expired plans. Each plan has plan_status and is_current.
+
+### Update references on existing payments (v40.24.1)
+Send top-level payments[] to POST /api/v1/import/wex. This array only updates existing payments and never creates a payment or changes an invoice.
+- wex_id: optional WEX payment identifier, stored in payments.wex_id and matched first.
+- invoice_wex_id: WEX identifier of the invoice.
+- invoice_number: WEX invoice number (for example I-10001-1) or FSM invoice number (INV-...).
+- paid_at (or date): payment date, YYYY-MM-DD; amount: payment amount in dollars.
+- reference: Payzer transaction reference; network: payment network, for example Visa, Mastercard, Amex or ACH.
+- update_only: true. Required for update-only payments nested under invoices[].payments[], which inherit the parent invoice identifiers. Optional on top-level payments[], which are always update-only.
+- overwrite: optional boolean on each payment, default false. Only null, empty or whitespace fields are filled unless overwrite is true.
+If no payment matches wex_id, fallback uses invoice + payment date + amount, and exactly one match is required. Ambiguous or unmatched payments are skipped with a warning; no payment is created. A WEX payment split across invoices may use the same payment wex_id on each separate invoice.
+An invoice in invoices[] containing only its identifiers and update-only payments is left unchanged. Other invoice fields on that invoice are processed normally, but its update-only payments still never create rows.
+
+```json
+{
+  "dry_run": true,
+  "payments": [
+    {
+      "update_only": true,
+      "wex_id": "WEX-PAY-1001",
+      "invoice_wex_id": "I-10001-1",
+      "paid_at": "2026-10-01",
+      "amount": 105,
+      "reference": "PAYZER-TXN-1001",
+      "network": "Visa",
+      "overwrite": false
+    },
+    {
+      "update_only": true,
+      "invoice_number": "INV-10001",
+      "paid_at": "2026-10-02",
+      "amount": 80,
+      "reference": "PAYZER-TXN-1002",
+      "network": "ACH",
+      "overwrite": true
+    }
+  ]
+}
+```
+
+Results: counts.payment_updates = { updated, unchanged, unmatched, ambiguous }. payment_updates[] lists the result for each entry. updated includes saving a previously empty wex_id; a preserved non-empty reference or network produces an existing_value_preserved warning. Previous values are recorded in the audit log.
+Requires migration 0043_payment_wex_reference.sql. Before that migration, only reference can be updated, using invoice + date + amount fallback.
+
+### Multiple checklist instances (v40.25.0)
+A job can have several instances of the same checklist template. Send a distinct checklists[].wex_id for each WEX checklist instance.
+- With wex_id, FSM updates the checklist with that identifier. Numeric WEX ids and their CK- prefixed form are aliases (for example 1000001 and CK-1000001); the stored identifier is preserved. An existing identifier cannot be moved to a different job or template.
+- A new wex_id attaches to an existing checklist only when it is the sole instance of that template on the job and has no wex_id. Otherwise FSM creates another instance.
+- Without wex_id, FSM retains the previous job + template behavior.
+- Existing checklists may have a legacy identifier such as CK-10002-... Keep sending that existing identifier for the original instance. Sending a different identifier creates another instance and returns a legacy_checklist_exists warning.
+- Creating additional instances requires migration 0044_checklist_instances.sql. Before that migration, existing checklists can still be updated, and a request that would create an additional instance returns a validation error and writes nothing.
+
+Answers can use the existing checklists[].items[], nested checklists[].checklist_results[], top-level checklist_results[] with checklist_wex_id on each answer, or a top-level checklist_results object keyed by checklist wex_id. Each answer identifies the template item with item (label), item_id (FSM checklist item id), template_item_wex_id, or position.
+
+```json
+{
+  "dry_run": true,
+  "checklists": [
+    {
+      "wex_id": "CK-1000001",
+      "job_wex_id": "JOB-10002",
+      "template_name": "Fall Gas Split System Inspection Checklist",
+      "status": "complete",
+      "checklist_results": [
+        { "item": "Inspect gas piping to unit for signs of leaks", "checked": true }
+      ]
+    }
+  ],
+  "checklist_results": [
+    { "checklist_wex_id": "CK-1000002", "item": "Inspect gas piping to unit for signs of leaks", "checked": true }
+  ]
+}
+```
+
+Reading a job's checklists returns display_name (for example "Condensing Unit (2 of 3)"), instance_number and instance_count. To edit one instance with POST /jobs/{id}/checklists/{cid}/items or PATCH /jobs/{id}/checklists/{cid}, send job_checklist_id equal to that checklist's id. If several instances exist and job_checklist_id is omitted, FSM returns 409. GET /api/print/checklists/{jobId} is the authenticated printable internal checklist report.
+
+### Correct the date and method of existing payments (v40.25.0)
+In update-only payments[], set overwrite: true to also correct paid_at, method and network. amount identifies the payment and is never changed; neither the invoice nor the number of payment rows changes.
+- FSM matches payment wex_id first. Otherwise, with overwrite: true, it matches invoice_number (or invoice_wex_id) and amount, and requires exactly one payment on that invoice with that amount. paid_at can therefore be the corrected date. If several payments match, the entry is skipped as ambiguous.
+- method accepts check, cash, card, plan or other. Amex, Visa, Mastercard and Discover are saved as method card with the corresponding network. Other unknown methods reject the import.
+- Without overwrite: true, date and method remain unchanged and fallback matching still uses invoice + date + amount.
+- Each payment_updates[].fields[] entry contains field, from (old value) and to (new value). Fields that already have the requested value are omitted.
+
+```json
+{
+  "dry_run": true,
+  "payments": [
+    {
+      "update_only": true,
+      "overwrite": true,
+      "invoice_number": "I-10002-2",
+      "amount": 250.00,
+      "paid_at": "2026-08-03",
+      "method": "Amex"
+    }
+  ]
+}
+```
 
 ### Payload schema (every key is optional except `wex_id`)
 ```
@@ -184,7 +339,7 @@ Send batches (about 25 jobs, 100 price book items or 50 customers per call): eac
     "customer_type": "residential|commercial|property_manager",   // sent => corrects an existing record; missing => never overwrites; new + missing => guessed from the name and flagged "guessed"
     "tags": ["VIP", "Net30"],                                      // merged (union), never replaced
     "billing_address": { "address", "city", "state", "zip" },
-    "extra_phones": [{ "label": "cell", "number": "5205550100" }],   // merged by digits
+    "extra_phones": [{ "label": "cell", "number": "5555550100" }],   // merged by digits
     "alert_note": "text",                                          // appended, shown as the red banner
     "notes": "text" | [{ "wex_id", "type": "customer|call|initial_call|job|invoice", "body", "created_at", "created_by", "flagged" }],
     "contacts": [{ "wex_id", "name", "role": "any WEX role text", "phones": ["…","…"], "email", "notes", "location_wex_id" }],
@@ -206,7 +361,7 @@ Send batches (about 25 jobs, 100 price book items or 50 customers per call): eac
                           "status_at", "en_route_at", "actual_start", "actual_end",  // ISO with Z/offset, or Arizona local (stored UTC)
                           "notes",
                           "techs" | "tech_names" | "tech_wex_ids" | "tech_wex_id" }] }],   // same staff matching as jobs; added, never removed
-  "invoices":  [{ "wex_id", "wex_number": "I-31364-1", "job_wex_id", "customer_wex_id", "status", "pay_method", "tax_rate",
+  "invoices":  [{ "wex_id", "wex_number": "I-10001-1", "job_wex_id", "customer_wex_id", "status", "pay_method", "tax_rate",
                   "subtotal", "tax", "total", "balance", "discount_type", "discount_value", "notes",
                   "line_items": [{ "wex_id", "name", "description", "qty", "unit_price", "total", "taxable",
                                     "sku" | "price_book_wex_id" }],
@@ -221,7 +376,7 @@ Send batches (about 25 jobs, 100 price book items or 50 customers per call): eac
 - **Locations.** `access_code`, `gate_code`, `access_notes`, `property_type` (`house|apartment|office|retail|other`, WEX wording is mapped). They show on the job and the location. Codes are returned only to signed-in staff and agent keys, and are never written into the activity log or into dry-run reports. Addresses without coordinates are geocoded on a real run.
 - **Jobs.** Planned length is `duration_min` (nullable integer minutes). Import also accepts `duration_minutes` and WEX `duration` as `'H:MM'` (`'1:30'` → 90, `'4:00'` → 240). If only a start plus a duration is sent, `scheduled_end` is start + duration. A scheduled job's board block is sized from its start/end window; an unscheduled job shows its duration and uses it (instead of the 90-minute default) when it is scheduled. The 90-minute default applies only when no duration is on the job. Duration is returned on job GET routes as `duration_min` (stored) and `duration` (effective minutes). Office/admin can edit it on the job page. `actual_start`/`actual_end` are stored. Several techs are stored in `job_techs`; `jobs.tech_id` stays the primary tech. The schedule shows the job in each tech's column (helpers get a dashed "helper" block) and the job page lists everyone. Status, type and times are only changed when sent. A tech already on a job but missing from a later payload is left in place (the import never removes anyone).
 - **Staff matching.** Order: `wex_id` on the user, then name, nickname, email, then forms like "Sam T." (all case-insensitive). The WEX id is saved on the matched user when it has none. Two possible matches, or a name that belongs to a user with a different `wex_id`, are reported in `unmatched_staff` and never guessed. No duplicate users are created. An admin can also set a user's WEX id on **Users & techs** or with `PATCH /users/{id} {"wex_id": "…"}`.
-- **Notes.** A note is skipped when its `wex_id` already exists, or (without an id) when the same text and timestamp already exist for that customer/job. Text notes (`"notes": "…"` on a customer, location or job) are appended to the existing text unless it is already contained.
+- **Notes.** A note is skipped when its `wex_id` already exists, or (without an id) when the same text and timestamp already exist for that customer/job. Text notes (`"notes": "…"` on a customer, location or job) are appended to the existing text unless it is already contained. Since v40.29.1, customer-type notes are also skipped when the same customer already has a live customer note with the same text after trimming and collapsing whitespace (letter case still matters). Job and location do not affect this match. The existing note and its wex_id are kept; a different incoming wex_id is saved as an alias. New customer notes sent with a job are saved at customer level.
 - **Invoices and estimates.** The FSM label (`INV-…`/`EST-…`) is assigned once; `wex_number` is stored beside it; `job_wex_id` links the document to the job. `subtotal/tax/total/balance` are stored as the WEX figures and shown next to the FSM totals (a warning appears if they differ). Lines match on `wex_id` (so price or quantity edits in WEX update the line), else on name+qty+price; lines are never removed. A line links to the price book by `price_book_wex_id`, else `sku`, else exact name. If `tax_rate` is not sent it is derived from `tax` over the taxable lines. If WEX says part or all of an invoice is paid (`balance` below `total`) and no `payments` are sent, one payment for the difference is recorded once (reference "WEX import…", date unknown). Statuses only move forward (a paid invoice is never reopened). Document status words are mapped (`open`, `unpaid`, `final`, `sent`, `partial`, `paid`, `void`, `accepted`, `declined` …).
 - **Price book.** Items match on `wex_id`, then SKU, then exact name (an existing item is adopted and gets the `wex_id`). WEX is the price authority: `unit_price` updates the regular price; the plan/cash price follows at 95% unless `lower_price` is sent or someone set it by hand.
 
@@ -233,10 +388,10 @@ Dry run, one of everything:
   "price_book": [{ "wex_id": "PB-DEMO-1", "name": "Demo Capacitor", "sku": "DEMO-CAP", "description": "Dual-run capacitor (fake)", "category": "Parts", "unit_price": 45, "cost": 12, "taxable": true, "unit": "ea" }],
   "techs": [{ "wex_id": "T-DEMO-1", "name": "Demo Tech", "nickname": "Demo" }],
   "customers": [{
-    "wex_id": "C-DEMO-1", "name": "Example Apartments LLC", "phone": "5205550100", "customer_type": "commercial", "tags": ["VIP"],
+    "wex_id": "C-DEMO-1", "name": "Example Apartments LLC", "phone": "5555550100", "customer_type": "commercial", "tags": ["VIP"],
     "billing_address": { "address": "1 Example Way", "city": "Tucson", "state": "AZ", "zip": "85701" },
-    "extra_phones": [{ "label": "office", "number": "5205550101" }], "alert_note": "Call before arriving (fake)",
-    "contacts": [{ "wex_id": "CT-DEMO-1", "name": "Pat Example", "role": "Property Manager", "phones": ["5205550102"], "email": "pat@example.invalid" }],
+    "extra_phones": [{ "label": "office", "number": "5555550101" }], "alert_note": "Call before arriving (fake)",
+    "contacts": [{ "wex_id": "CT-DEMO-1", "name": "Pat Example", "role": "Property Manager", "phones": ["5555550102"], "email": "pat@example.invalid" }],
     "locations": [{ "wex_id": "L-DEMO-1", "label": "Building A", "address": "123 Example St", "city": "Tucson", "zip": "85701",
                     "access_code": "0000", "gate_code": "1111", "access_notes": "Gate on the east side (fake)", "property_type": "apartment" }]
   }],
@@ -247,7 +402,7 @@ Dry run, one of everything:
     "notes": [{ "wex_id": "N-DEMO-1", "body": "Replaced capacitor (fake)", "created_at": "2026-12-02T10:30:00Z" }]
   }],
   "invoices": [{
-    "wex_id": "I-DEMO-1", "wex_number": "I-31364-1", "job_wex_id": "WEX-JOB-100", "status": "partial", "subtotal": 135, "tax": 3.6, "total": 138.6, "balance": 38.6,
+    "wex_id": "I-DEMO-1", "wex_number": "I-10001-1", "job_wex_id": "WEX-JOB-100", "status": "partial", "subtotal": 135, "tax": 3.6, "total": 138.6, "balance": 38.6,
     "line_items": [{ "wex_id": "LN-1", "name": "Demo Capacitor", "sku": "DEMO-CAP", "qty": 1, "unit_price": 45, "total": 45, "taxable": true },
                    { "wex_id": "LN-2", "name": "Diagnostic (fake)", "qty": 1, "unit_price": 90, "total": 90, "taxable": false }]
   }],
@@ -299,7 +454,7 @@ All of these ride in the same `POST /api/v1/import/wex` payload as section 10 an
 ```
 - **Staff mapping.** `staff_map` (`{ "<wex staff id>": "<username, email or name>" }`) or a `techs`/`users` list with `wex_id` saves the WEX id on the matching user; an admin can also type it on **Users & techs**. Unmatched staff are only reported (`unmatched_staff`).
 - **Equipment** needs `wex_id` plus `location_wex_id` (or a `customer_wex_id` with exactly one location). Accepted: `type_or_name` (type + label), `make`/`brand`, `model`, `serial`, `install_date`, `tonnage_btu` ("3 ton" becomes tonnage, "36000 BTU" a data-tag note), `status` (Active/other), `confined_space`, `location_in_building` ("(blank)" ignored), `warranty` (kept as text), `notes_description`, `data_tag_text`, `job_wex_ids`. Jobs can also carry `equipment_wex_ids`. Equipment shows on the customer page (Locations & equipment), on the job, and in `GET /equipment`, `/customers/{id}/equipment`, `/locations/{id}/equipment`, `/jobs/{id}/equipment`.
-- **Notes** (`payload.notes`) attach to a `job_wex_id`, `location_wex_id` or `customer_wex_id`. `type` is normalized (Job Note, Customer Note, Initial Call, Call, Invoice Note; unknown types such as Proposal keep a `[Proposal]` prefix). `created`/`created_at` accept `MM/DD/YYYY [h:mm am/pm MST]` (read as Arizona time). Existing `wex_id` or the same text+time are skipped.
+- **Notes** (`payload.notes`) attach to a `job_wex_id`, `location_wex_id` or `customer_wex_id`. `type` is normalized (Job Note, Customer Note, Initial Call, Call, Invoice Note; job notes sent as Proposal or Appointment are stored with that type; the body is stored without a type prefix). `created`/`created_at` accept `MM/DD/YYYY [h:mm am/pm MST]` (read as Arizona time). Existing `wex_id` or the same text+time are skipped. Since v40.29.1, customer-type notes are also skipped when the same customer already has a live customer note with the same text after trimming and collapsing whitespace (letter case still matters). Job and location do not affect this match. The existing note and its wex_id are kept; a different incoming wex_id is saved as an alias. New customer notes sent with a job are saved at customer level.
 - **Flags** (`payload.flags`) belong to a job: `type`, `text`/`note`, `due_date`, `assignee`, `complete`, `created`.
 - **Import batches are atomic.** A live `POST /import/wex` first validates the whole payload (the same work as `dry_run`). If there is any per-record error, the response is **400**, `applied: false`, the usual `errors[]` / `counts` / `report`, and **nothing is written**. Writes then run in one D1 `batch()` transaction (D1 does not allow BEGIN/COMMIT). A unique-constraint or other write failure also rolls the batch back and returns 4xx, never a half-applied 500.
 - **Checklists** are separate from notes and flags. A **template** (`checklist_templates`) may have two items with the same label (WEX allows it); items are keyed by `wex_id`, then id, then position, then the first unused matching label. It can be name-only (`picker_item_count` stored as `expected_item_count`, items `pending`) and gets full items later; item types are `checkbox` (the WEX default; an optional free-text "Data Input" is stored from `text` and/or `value` even when the box is unchecked; a checkbox counts as done only when `checked` is true), `dropdown` (with `options`), `text`, `number` (+unit) and `pass_fail`; every item can be skipped. An **instance** (`checklists`) belongs to the job (`job_wex_id` or `job_number` -> `JOB-<n>`), records `completed_by` (staff name, no completion date needed), `comment`, per-item answers and `invoice_wex_ids` (the invoices/proposals it prints with; an id that matches no document is a warning). Existing instances import as they are; **nothing is ever auto-added to a job by the importer.**

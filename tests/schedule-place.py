@@ -26,7 +26,7 @@ def qitem(jid, vid=None):
 st, users = call('GET', '/users')
 techs = [u for u in users if u.get('role') == 'tech' and u.get('on_schedule')] or users
 tech, tech2 = techs[0], (techs[1] if len(techs) > 1 else techs[0])
-st, cust = call('POST', '/customers', {'name': 'Place Test LLC', 'phone': '5205550388', 'force_duplicate': True, 'address': '9 Drop St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
+st, cust = call('POST', '/customers', {'name': 'Place Test LLC', 'phone': '5555550388', 'force_duplicate': True, 'address': '9 Drop St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
 cid = cust['id']
 
 # 1) an unscheduled request sits in the queue; drop it on a tech: date/start/tech set, end from duration_min
@@ -108,7 +108,7 @@ st, r = call('POST', f'/jobs/{jid}/place', {'start': '10:00', 'tech_id': tech['i
 check('missing date is a 400', st, 400)
 st, r = call('POST', f'/jobs/{jid}/place', {'date': '2026-12-22', 'start': '10:00', 'tech_id': 999999, 'visit_id': v2['id']})
 check('unknown tech is a 404', st, 404)
-st, dn = call('POST', '/customers', {'name': 'Do Not Drop Co', 'phone': '5205550399', 'force_duplicate': True, 'address': '1 No St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701'})
+st, dn = call('POST', '/customers', {'name': 'Do Not Drop Co', 'phone': '5555550399', 'force_duplicate': True, 'address': '1 No St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701'})
 call('PATCH', f"/customers/{dn['id']}", {'do_not_service': True, 'alert_note': 'test'})
 st, jd = call('POST', '/jobs', {'customer_id': dn['id'], 'summary': 'DNS drop', 'type': 'repair', 'create_anyway': True, 'override_do_not_service': True})
 st, r = call('POST', f"/jobs/{jd['id']}/place", {'date': '2026-12-21', 'start': '10:00', 'tech_id': tech['id']})

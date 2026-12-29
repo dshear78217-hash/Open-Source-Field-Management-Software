@@ -4,11 +4,12 @@
 // Kinds stay separate: job notes live on one job, customer notes travel across jobs, invoice notes live on one invoice.
 import { must, err, one, all, entityHistory, getDocument, audit, actorLabel } from './core.js';
 import { jobNo } from './numbers.js';
+import { notWexSql, wexNoteSql, isOffice } from './wex-notes.js';
 
 const isTech = a => a.type === 'user' && a.role === 'tech';
 export const NOTE_KINDS = ['job', 'customer', 'invoice'];
 const kindOf = t => t === 'customer' ? 'customer' : t === 'invoice' ? 'invoice' : 'job';
-const TYPE_LABEL = { initial_call: 'Initial call', call: 'Call note', job: 'Job note', customer: 'Customer note', invoice: 'Invoice note' };
+const TYPE_LABEL = { initial_call: 'Initial call', call: 'Call note', job: 'Job note', customer: 'Customer note', invoice: 'Invoice note', proposal: 'Proposal note', appointment: 'Appointment note' };
 
 async function assertJobAccess(env, actor, id) {
   const j = await one(env, 'SELECT j.*, c.name customer FROM jobs j JOIN customers c ON c.id=j.customer_id WHERE j.id=?', id);
@@ -32,7 +33,7 @@ export async function jobTimeline(env, actor, { id, limit }) {
     if (v.actual_end) push(v.actual_end, 'visit', `Visit ${v.seq} finished`, null, null, { visit_id: v.id });
     if (v.deleted_at) push(v.deleted_at, 'visit', `Visit ${v.seq} removed`, null, null, { visit_id: v.id });
   }
-  for (const n of await all(env, "SELECT * FROM notes WHERE job_id=? AND type!='invoice' AND deleted_at IS NULL", id)) push(n.created_at, 'note', TYPE_LABEL[n.type] || 'Note', n.body, n.created_by, { note_kind: 'job' });
+  for (const n of await all(env, "SELECT * FROM notes n WHERE n.job_id=? AND n.type!='invoice' AND n.deleted_at IS NULL" + await notWexSql(env), id)) push(n.created_at, 'note', TYPE_LABEL[n.type] || 'Note', n.body, n.created_by, { note_kind: 'job' });
   for (const f of await all(env, 'SELECT f.*, u.name assignee FROM flags f LEFT JOIN users u ON u.id=f.assignee_id WHERE f.job_id=?', id))
     push(f.created_at, 'flag', `Follow-up: ${f.type}${f.complete ? ' (done)' : ''}`, f.note, f.created_by);
   for (const p of await all(env, 'SELECT * FROM job_photos WHERE job_id=?', id)) push(p.at, 'file', `Photo: ${p.kind || 'photo'}`, p.filename, null);
@@ -41,7 +42,7 @@ export async function jobTimeline(env, actor, { id, limit }) {
       push(d.created_at, 'document', `${d.kind === 'estimate' ? 'Proposal' : 'Invoice'} ${d.number} created`, `Status: ${d.status}`, d.created_by, { document_id: d.id });
     for (const p of await all(env, 'SELECT p.*, d.number FROM payments p JOIN documents d ON d.id=p.document_id WHERE d.job_id=?', id))
       push(String(p.paid_at).length === 10 ? p.paid_at + 'T12:00:00Z' : p.paid_at, 'payment', `Payment $${(+p.amount).toFixed(2)} (${p.method || 'other'})`, `On invoice ${p.number}`, p.recorded_by, { document_id: p.document_id });
-    for (const n of await all(env, "SELECT * FROM notes WHERE job_id=? AND type='invoice' AND deleted_at IS NULL", id)) push(n.created_at, 'note', 'Invoice note', n.body, n.created_by, { note_kind: 'invoice', document_id: n.document_id });
+    for (const n of await all(env, "SELECT * FROM notes n WHERE n.job_id=? AND n.type='invoice' AND n.deleted_at IS NULL" + await notWexSql(env), id)) push(n.created_at, 'note', 'Invoice note', n.body, n.created_by, { note_kind: 'invoice', document_id: n.document_id });
   }
   const h = await entityHistory(env, 'job', id, 120);
   for (const r of h.rows) push(r.at, 'edit', `Edited: ${r.action}`, null, r.actor_name);
@@ -56,7 +57,7 @@ export async function customerAllNotes(env, actor, { id, kind, limit }) {
   await promoteProfileNotes(env, actor, id);
   const rows = await all(env, `SELECT n.*, j.job_number, j.summary job_summary, d.number doc_number, d.kind doc_kind, l.label location_label
     FROM notes n LEFT JOIN jobs j ON j.id=n.job_id LEFT JOIN documents d ON d.id=n.document_id LEFT JOIN locations l ON l.id=n.location_id
-    WHERE n.customer_id=? AND n.deleted_at IS NULL ORDER BY n.created_at DESC, n.id DESC`, id);
+    WHERE n.customer_id=? AND n.deleted_at IS NULL` + await notWexSql(env) + ' ORDER BY n.created_at DESC, n.id DESC', id);
   const tech = isTech(actor), counts = { job: 0, customer: 0, invoice: 0 };
   let items = rows.map(n => {
     const k = kindOf(n.type);
@@ -87,7 +88,9 @@ export async function customerAllNotes(env, actor, { id, kind, limit }) {
   }
   for (const x of items) counts[x.kind]++;
   if (kind && NOTE_KINDS.includes(kind)) items = items.filter(x => x.kind === kind);
-  return { customer_id: id, count: items.length, counts, items: items.slice(0, Math.min(+limit || 300, 600)) };
+  const out = { customer_id: id, count: items.length, counts, items: items.slice(0, Math.min(+limit || 300, 600)) };
+  if (isOffice(actor)) out.wex_notes_count = Number((await one(env, `SELECT count(*) n FROM notes n WHERE n.customer_id=? AND n.deleted_at IS NULL AND ${await wexNoteSql(env)}`, id))?.n || 0);
+  return out;
 }
 
 /** One invoice's own notes. */
@@ -96,6 +99,12 @@ export async function documentNotes(env, actor, { id }) {
   if (isTech(actor)) throw err('Invoices are office-only', 403);
   const d = await getDocument(env, actor, { id });
   return { document_id: id, number: d.number, count: d.invoice_notes.length, items: d.invoice_notes };
+}
+
+/** Non-office callers cannot edit or delete an office-only WEX note (reported as not found). */
+async function assertWexNoteVisible(env, actor, n) {
+  if (isOffice(actor)) return;
+  if (await one(env, `SELECT 1 x FROM notes n WHERE n.id=? AND ${await wexNoteSql(env)}`, n.id)) throw err('Note not found', 404);
 }
 
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -149,6 +158,7 @@ export async function updateNote(env, actor, a, ctx) {
   must(actor, 'read');
   const n = await one(env, 'SELECT * FROM notes WHERE id=?', a.id);
   await assertCanManageNote(env, actor, n);
+  await assertWexNoteVisible(env, actor, n);
   const body = String(a.body ?? '').trim();
   if (!body) throw err('body is required');
   if (body === n.body) return decorateNote(actor, n);
@@ -161,6 +171,7 @@ export async function deleteNote(env, actor, a, ctx) {
   must(actor, 'read');
   const n = await one(env, 'SELECT * FROM notes WHERE id=?', a.id);
   await assertCanManageNote(env, actor, n);
+  await assertWexNoteVisible(env, actor, n);
   const at = nowIso();
   await env.DB.prepare('UPDATE notes SET deleted_at=? WHERE id=?').bind(at, a.id).run();
   await audit(env, actor, ctx, 'note.delete', 'note', a.id, { type: n.type, customer_id: n.customer_id, job_id: n.job_id, document_id: n.document_id || null, body: n.body });

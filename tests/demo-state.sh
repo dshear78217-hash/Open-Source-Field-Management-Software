@@ -14,5 +14,5 @@ curl -s -H "$H" -d '{"truck_id":4}' $A/automation/simulate >/dev/null
 curl -s -H "$H" -d '{"truck_id":5,"leave":false}' $A/automation/simulate >/dev/null
 # office finalizes + records one payment so QuickBooks export/sync has realistic rows; an assistant chat draft waits for approval
 curl -s -X POST -H "$H" $A/documents/$DOC/finalize >/dev/null
-curl -s -H "Authorization: Bearer $KEY" -H "$H" -d '{"thread_id":2,"body":"Alex, Merritt PM confirmed 2 PM. Want me to tell Sam you are on it?"}' $A/chat/threads/2/messages >/dev/null
+curl -s -H "Authorization: Bearer $KEY" -H "$H" -d '{"thread_id":2,"body":"Alex, Northco PM confirmed 2 PM. Want me to tell Sam you are on it?"}' $A/chat/threads/2/messages >/dev/null
 echo "Demo state ready."

@@ -55,7 +55,7 @@ async function hmac(secret, data) {
   const k = await crypto.subtle.importKey('raw', te.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(new Uint8Array(await crypto.subtle.sign('HMAC', k, te.encode(data))));
 }
-export const SESSION_COOKIE = 'cpfsm_session';
+export const SESSION_COOKIE = 'fsm_session';
 export const SESSION_HOURS = 12;
 export async function signSession(env, email) {
   const body = b64url(te.encode(JSON.stringify({ e: email, x: Date.now() + SESSION_HOURS * 3600e3 })));

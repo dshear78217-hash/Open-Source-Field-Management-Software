@@ -33,7 +33,7 @@ def d(n, base=None): return ((base or datetime.date(2031, 3, 3)) + datetime.time
 st, users = call('GET', '/users')
 techs = [u for u in users if u.get('active', 1) and (u.get('role') == 'tech' or u.get('on_schedule'))]
 A, B, Cc = techs[0]['id'], techs[1]['id'], techs[2 % len(techs)]['id']
-st, cust = call('POST', '/customers', {'name': 'On Call Test Co', 'phone': '5205550990', 'force_duplicate': True,
+st, cust = call('POST', '/customers', {'name': 'On Call Test Co', 'phone': '5555550990', 'force_duplicate': True,
                                       'address': '5 Oncall Way', 'city': 'Tucson', 'zip': '85701', 'lat': 32.2, 'lng': -110.9})
 cid = cust['id']
 

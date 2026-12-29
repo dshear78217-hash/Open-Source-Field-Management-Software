@@ -5,7 +5,7 @@
 //   node scripts/set-password.mjs <username>
 //   node scripts/set-password.mjs <username> --local    # local D1 (tests / reset)
 //
-// Default target: `npx wrangler d1 execute code-plus-fsm --remote --command ...`
+// Default target: `npx wrangler d1 execute fsm --remote --command ...`
 import { stdin, stdout, stderr } from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -66,7 +66,7 @@ const hash = await hashPassword(password);
 // Only the hash goes on the wrangler command line — never the password.
 const escaped = hash.replace(/'/g, "''");
 const sql = `UPDATE users SET password_hash = '${escaped}' WHERE username = '${username.replace(/'/g, "''")}' COLLATE NOCASE AND active = 1`;
-const wranglerArgs = ['wrangler', 'd1', 'execute', 'code-plus-fsm', local ? '--local' : '--remote', '--command', sql];
+const wranglerArgs = ['wrangler', 'd1', 'execute', 'fsm', local ? '--local' : '--remote', '--command', sql];
 const r = spawnSync('npx', wranglerArgs, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
 if (r.status !== 0) {
   stderr.write(r.stderr || r.stdout || 'wrangler failed\n');

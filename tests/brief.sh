@@ -17,7 +17,7 @@ check "access code is its own field" "$(echo "$J" | j 'd["access_code"]')" "Lock
 check "schedule list carries contacts + job_no" "$(curl -s "$A/jobs?date=$(python3 -c 'import datetime;print((datetime.datetime.utcnow()-datetime.timedelta(hours=7)).strftime("%Y-%m-%d"))')" | j '[x for x in d if x["id"]==13][0]["job_no"]+"|"+str(len([x for x in d if x["id"]==13][0]["contacts"]))')" "J-10013|4"
 check "spouse with NO phone is visible as a gap" "$(curl -s $A/jobs/14 | j '[c["phone"] for c in d["contacts"] if c["role"]=="spouse"][0]')" None
 check "tech sees contacts on own job" "$(curl -s -H "$JORDAN" $A/jobs/13 | j 'len(d["contacts"])')" 4
-check "add contact via API" "$(post '{"role":"on_site","name":"Demo – Gate Guard","phone":"520-555-0199"}' $A/jobs/13/contacts | j 'len(d["contacts"])')" 5
+check "add contact via API" "$(post '{"role":"on_site","name":"Demo – Gate Guard","phone":"555-555-0199"}' $A/jobs/13/contacts | j 'len(d["contacts"])')" 5
 check "bad contact role rejected" "$(code -H "$H" -d '{"role":"cousin","name":"x"}' $A/jobs/13/contacts)" 400
 echo "== one job per request for life"
 check "request lifecycle" "$(curl -s $A/jobs/15 | j 'd["lifecycle"]')" request
@@ -41,7 +41,7 @@ C1ID=$(echo "$C1" | j 'd["id"]')
 S1=$(post '{"tech_id":4,"date":"2026-12-22","start":"09:00","duration_min":45}' $A/jobs/$C1ID/schedule)
 check "scheduling converts the SAME record (still 3 jobs, same id)" "$(echo "$S1" | j 'str(d["id"])+"|"+str(d["converted_from_request"])')" "$C1ID|True"
 check "scheduled request left the queue" "$(curl -s "$A/work-queue" | j "len([i for i in d['items'] if i['id']==$C1ID])")" 0
-check "jobs search by customer text" "$(curl -s "$A/jobs?q=Summit&open=1" | j 'len(d)>=3')" True
+check "jobs search by customer text" "$(curl -s "$A/jobs?q=Sample&open=1" | j 'len(d)>=3')" True
 echo "== status guardrails: diff + confirm, never on close"
 R=$(curl -s -H "$H" -H "$RILEY" -d '{"status":"en_route"}' $A/jobs/12/status)
 check "status without confirm returns diff, applies nothing" "$(echo "$R" | j 'd["error"]["data"]["needs_confirmation"]')" True

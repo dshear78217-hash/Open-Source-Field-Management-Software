@@ -51,7 +51,7 @@ alex, sam = techs[0], techs[1]
 ALEX = {'X-Dev-User': alex['email']}
 SAM = {'X-Dev-User': sam['email']}
 
-st, cust = call('POST', '/customers', {'name': 'Return Queue Test LLC', 'phone': '5205550333', 'force_duplicate': True,
+st, cust = call('POST', '/customers', {'name': 'Return Queue Test LLC', 'phone': '5555550333', 'force_duplicate': True,
                                        'address': '33 Queue St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
 cid = cust['id']
 

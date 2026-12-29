@@ -76,7 +76,7 @@ export async function onRequest(context) {
   const publicRoute = isPublic(request.method, path);
   const hasKey = /^Bearer cpk_/.test(cleaned.get('Authorization') || '');
   const hasJwt = !!cleaned.get('Cf-Access-Jwt-Assertion');
-  const hasCookie = /(?:^|;\s*)cpfsm_session=/.test(cleaned.get('Cookie') || '');
+  const hasCookie = /(?:^|;\s*)fsm_session=/.test(cleaned.get('Cookie') || '');
   const dev = env?.DEV_AUTH === '1';
   const allowed = publicRoute || dev || hasKey || hasJwt || hasCookie;
 

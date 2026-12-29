@@ -30,7 +30,7 @@ def check(name, got, want):
 stamp = str(int(time.time()))
 st, cu = call('POST', '/customers', {
     'name': 'V409 Counts Demo ' + stamp,
-    'phone': '520-555-0190',
+    'phone': '555-555-0190',
     'address': '101 Fake Canyon Rd',
     'city': 'Tucson', 'state': 'AZ', 'zip': '85701',
     'force_duplicate': True,

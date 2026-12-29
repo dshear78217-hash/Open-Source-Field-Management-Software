@@ -33,8 +33,8 @@ const S = await ev(`(async()=>{
   const ex=await j('/api/v1/jobs?q=Glance%20Demo&limit=50');
   if (ex.length) { const g=ex.find(x=>/glance card/i.test(x.summary)); const ids={}; for (const x of ex) ids[x.summary]=x.id; return {jobId:g.id, reused:true}; }
   const techs=await j('/api/v1/techs'); const tech=techs[0]; const doneTech=techs[techs.length-1];
-  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Glance Demo Properties (demo)',phone:'5205550910',address:'1480 W Placeholder Rd',city:'Tucson',state:'AZ',zip:'85745',lat:32.25,lng:-110.99,force_duplicate:true})});
-  const job=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c.id,type:'repair',label:'SERVICE CALL',summary:'No cooling - glance card demo',scheduled_start:'2031-06-10T09:00',scheduled_end:'2031-06-10T10:30',tech_id:tech.id,tenant_name:'Tina Tenant',tenant_phone:'(520) 555-0188',contacts:[{role:'tenant',name:'Tina Tenant',phone:'(520) 555-0188',email:'tina.tenant@example.com'}]})});
+  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Glance Demo Properties (demo)',phone:'5555550910',address:'1480 W Placeholder Rd',city:'Tucson',state:'AZ',zip:'85745',lat:32.25,lng:-110.99,force_duplicate:true})});
+  const job=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c.id,type:'repair',label:'SERVICE CALL',summary:'No cooling - glance card demo',scheduled_start:'2031-06-10T09:00',scheduled_end:'2031-06-10T10:30',tech_id:tech.id,tenant_name:'Tina Tenant',tenant_phone:'(555) 555-0188',contacts:[{role:'tenant',name:'Tina Tenant',phone:'(555) 555-0188',email:'tina.tenant@example.com'}]})});
   await j('/api/v1/jobs/'+job.id+'/notes',{method:'POST',body:JSON.stringify({body:'Gate code is on the lockbox.'})});
   await j('/api/v1/jobs/'+job.id+'/notes',{method:'POST',body:JSON.stringify({body:'Tenant says the upstairs unit trips the breaker. Bring a 40A breaker and a capacitor.'})});
   await j('/api/v1/jobs/'+job.id+'/visits',{method:'POST',body:JSON.stringify({date:'2031-06-11',start:'10:00',duration_min:60,tech_ids:[tech.id]})});
@@ -62,7 +62,7 @@ ok(!G.hasDur, 'no Duration dropdown / Save button on the card');
 ok(!G.hasActual, 'no job time / Actual line on the card');
 ok(G.route && G.route.startsWith('https://www.google.com/maps/dir/?api=1&destination=') && /1480/.test(decodeURIComponent(G.route)), 'Start route button opens Google Maps directions: ' + G.route);
 ok(/Start route/.test(G.routeText || '') && !G.old, 'map link replaced by a Start route button');
-ok(G.tel === 'tel:5205550188' && /555-0188/.test(G.telText || ''), 'tenant phone is tap-to-call (' + G.tel + ')');
+ok(G.tel === 'tel:5555550188' && /555-0188/.test(G.telText || ''), 'tenant phone is tap-to-call (' + G.tel + ')');
 ok(G.mail === 'mailto:tina.tenant@example.com', 'tenant email is a mailto link');
 ok(/40A breaker/.test(G.last || '') && /\d/.test(G.who || '') && / · /.test(G.who || ''), 'last note shows the newest note with who and when: ' + (G.who || ''));
 ok(!G.overflow, 'no horizontal overflow at ' + width + 'px');

@@ -37,13 +37,13 @@ const seeded = await ev(`(async()=>{
   const techs=await j('/api/v1/techs');
   const tech=techs[0];
   const mkc=(name,phone,type,addr,extra={})=>j('/api/v1/customers',{method:'POST',body:JSON.stringify({name,phone,customer_type:type,address:addr,city:'Tucson',state:'AZ',zip:'85701',lat:32.22,lng:-110.97,force_duplicate:true,...extra})});
-  const c1=await mkc('UI Skate Country','5205550101','residential','100 Skate Rd');
-  const c2=await mkc('UI J2 Design','5205550102','commercial','200 Design Ave');
-  const c3=await mkc('UI Scruffy To Fluffy','5205550103','residential','300 Fluffy Ln');
+  const c1=await mkc('UI Demo Skating','5555550101','residential','100 Skate Rd');
+  const c2=await mkc('UI K9 Design','5555550102','commercial','200 Design Ave');
+  const c3=await mkc('UI Demo Pet Care','5555550103','residential','300 Fluffy Ln');
   const locOf=c=>(c.locations&&c.locations[0]&&c.locations[0].id)||c.location_id;
   const job=(body)=>j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,...body})});
   const j1=await job({customer_id:c1.id,location_id:locOf(c1),type:'repair',summary:'Overlap A',scheduled_start:'${DATE}T10:00',scheduled_end:'${DATE}T12:00',tech_id:tech.id});
-  const j2=await job({customer_id:c2.id,location_id:locOf(c2),type:'install',summary:'Overlap B',scheduled_start:'${DATE}T10:30',scheduled_end:'${DATE}T12:00',tech_id:tech.id,tenant_name:'Pat Tenant',contacts:[{role:'on_site',name:'Alex Site',phone:'5205550198'}]});
+  const j2=await job({customer_id:c2.id,location_id:locOf(c2),type:'install',summary:'Overlap B',scheduled_start:'${DATE}T10:30',scheduled_end:'${DATE}T12:00',tech_id:tech.id,tenant_name:'Pat Tenant',contacts:[{role:'on_site',name:'Alex Site',phone:'5555550198'}]});
   const j3=await job({customer_id:c3.id,location_id:locOf(c3),type:'maintenance',summary:'Overlap C',scheduled_start:'${DATE}T11:00',scheduled_end:'${DATE}T13:00',tech_id:tech.id});
   await j('/api/v1/jobs/'+j3.id+'/status',{method:'POST',body:JSON.stringify({status:'complete',force:true,confirm:true})});
   return {techId:tech.id, techName:tech.name||tech.nickname, ids:[j1.id,j2.id,j3.id], nos:[j1.job_number||j1.job_no,j2.job_number||j2.job_no,j3.job_number||j3.job_no], loc2:locOf(c2)};

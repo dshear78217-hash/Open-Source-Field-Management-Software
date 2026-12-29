@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const base = (process.env.BASE || 'http://127.0.0.1:8873').replace(/\/$/, '');
-const outdir = process.argv[2] || '/workspace/test-app6/shots-v40-1-3';
+const outdir = process.argv[2] || '/tmp/fsm-shots-v40-1-3';
 const DATE = '2026-12-11';
 mkdirSync(outdir, { recursive: true });
 
@@ -47,9 +47,9 @@ await ev(`(async()=>{
   const j=async(u,opt)=>{const r=await fetch(u,{headers:H,...opt}); const t=await r.text(); let d; try{d=JSON.parse(t)}catch{d=t}; if(!r.ok) throw new Error(u+' '+r.status+' '+t.slice(0,300)); return d;};
   const techs=await j('/api/v1/techs');
   const tech=techs.find(t=>t.on_schedule)||techs[0];
-  const pm=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Summit Residential Shot',customer_type:'property_manager',address:'100 N Office St',city:'Tucson',state:'AZ',zip:'85701',phone:'5205550210',force_duplicate:true})});
+  const pm=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Demo Residential Shot',customer_type:'property_manager',address:'100 N Office St',city:'Tucson',state:'AZ',zip:'85701',phone:'5555550210',force_duplicate:true})});
   const loc=await j('/api/v1/customers/'+pm.id+'/locations',{method:'POST',body:JSON.stringify({address:'8500 E Demo Ridge Dr',city:'Tucson',zip:'85750',label:'Demo Ridge'})});
-  const jane=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Jane Homeowner Shot',customer_type:'residential',address:'12 W Oak St',city:'Tucson',state:'AZ',zip:'85705',phone:'5205550211',force_duplicate:true})});
+  const jane=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'Jane Homeowner Shot',customer_type:'residential',address:'12 W Oak St',city:'Tucson',state:'AZ',zip:'85705',phone:'5555550211',force_duplicate:true})});
   await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({customer_id:pm.id,location_id:loc.id,type:'repair',label:'SERVICE CALL',summary:'AC at Demo Ridge',create_anyway:true,scheduled_start:'${DATE}T09:00',scheduled_end:'${DATE}T10:30',tech_id:tech.id})});
   await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({customer_id:jane.id,use_main:true,type:'maintenance',label:'MAINTENANCE',summary:'Filter change',create_anyway:true,scheduled_start:'${DATE}T11:00',scheduled_end:'${DATE}T12:30',tech_id:tech.id})});
   return 'ok';
@@ -78,7 +78,7 @@ const shot = async (name, width, height, mobile) => {
   ok(info && info.n >= 2, name + ' has schedule cards');
   const names = (info.blocks || []).map(b => b.name);
   ok(names.includes('Demo Ridge'), name + ' shows property name Demo Ridge');
-  ok(!names.includes('Summit Residential Shot'), name + ' does not show PM name when property name exists');
+  ok(!names.includes('Demo Residential Shot'), name + ' does not show PM name when property name exists');
   ok(names.includes('Jane Homeowner Shot'), name + ' falls back to customer name');
   ok((info.blocks || []).every(b => !b.hasVtag && !/SERVICE CALL|MAINTENANCE/i.test(b.text)), name + ' has no job type label text');
   ok((info.blocks || []).every(b => parseFloat(b.font) >= 12), name + ' name font is at least 12px');

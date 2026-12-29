@@ -66,7 +66,7 @@ check('cost edit stamps cost date', bool(p.get('cost_updated_at')), True)
 call('PATCH', f"/price-book/{A['id']}", {'cost': 7.37})
 
 # ---------------- cost secrecy ----------------
-st, cu = call('POST', '/customers', {'name': 'CC Cost Test Customer', 'address': '8 FOUND Cost Rd', 'city': 'Tucson', 'zip': '85701', 'phone': '5205559001'})
+st, cu = call('POST', '/customers', {'name': 'CC Cost Test Customer', 'address': '8 FOUND Cost Rd', 'city': 'Tucson', 'zip': '85701', 'phone': '5555559001'})
 st, job = call('POST', '/jobs', {'customer_id': cu['id'], 'type': 'repair', 'summary': 'cost secrecy test'}); jid = job['id']
 st, doc = call('POST', '/documents', {'kind': 'invoice', 'job_id': jid, 'tax_rate': 8})
 call('POST', f"/documents/{doc['id']}/lines", {'price_book_id': A['id'], 'qty': 2})
@@ -182,15 +182,15 @@ st, grp = call('GET', '/price-book/duplicates'); ok('duplicates review screen da
 check('merge requires admin', call('POST', '/price-book/merge', {'keep_id': d1['id'], 'remove_ids': [d2['id']]}, TECH)[0], 403)
 
 # ---------------- customer duplicates ----------------
-st, c1 = call('POST', '/customers', {'name': 'CC Dup Person', 'phone': '(520) 555-7777', 'address': '12 N. Main Street', 'zip': '85701'})
+st, c1 = call('POST', '/customers', {'name': 'CC Dup Person', 'phone': '(555) 555-7777', 'address': '12 N. Main Street', 'zip': '85701'})
 ok('first customer created', st in (200, 201))
-st, r = call('POST', '/customers', {'name': 'Someone Else', 'phone': '520.555.7777'})
+st, r = call('POST', '/customers', {'name': 'Someone Else', 'phone': '555.555.7777'})
 ok('same phone, different format -> 409 with candidates', st == 409 and dups(r))
 st, r = call('POST', '/customers', {'name': 'Dup Person CC', 'address': '12 n main st', 'zip': '85701'})
 ok('same normalized name + address -> 409', st == 409)
-st, r = call('POST', '/customers', {'name': 'Someone Else', 'phone': '520.555.7777', 'force_duplicate': True})
+st, r = call('POST', '/customers', {'name': 'Someone Else', 'phone': '555.555.7777', 'force_duplicate': True})
 ok('force_duplicate creates anyway', st in (200, 201))
-st, r = call('POST', '/customers/check-duplicates', {'name': 'x', 'phone': '5205557777'}); ok('check-duplicates endpoint', st == 200)
+st, r = call('POST', '/customers/check-duplicates', {'name': 'x', 'phone': '5555557777'}); ok('check-duplicates endpoint', st == 200)
 st, g = call('GET', '/duplicates/customers'); ok('customer duplicates review list', st == 200)
 
 print(f'catalog-costs {passed} passed, {failed} failed'); raise SystemExit(1 if failed else 0)

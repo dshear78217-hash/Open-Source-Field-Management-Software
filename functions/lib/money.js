@@ -1,3 +1,4 @@
+import { isOverdue, daysOverdue } from './overdue.js';
 // Money view: read-only reporting computed from FSM invoices and payments. QuickBooks stays the official books; nothing here posts or changes anything.
 // Invoices counted: kind=invoice with status final / sent / paid (drafts and void are ignored). Invoice date = finalized date (Arizona), else created date.
 import { must, err, all, getWorkflow } from './core.js';
@@ -31,7 +32,7 @@ export async function report(env, actor, a = {}) {
   must(actor, 'read');
   const rg = resolveRange(a), terms = Math.max(0, Math.min(+a.terms_days || 0, 120));
   const wf = await getWorkflow(env);
-  const docs = await all(env, `SELECT d.id,d.number,d.customer_id,d.job_id,d.status,d.pay_method,d.tax_rate,d.finalized_at,d.created_at,c.name customer,
+  const docs = await all(env, `SELECT d.id,d.kind,d.number,d.customer_id,d.job_id,d.status,d.due_date,d.pay_method,d.tax_rate,d.finalized_at,d.created_at,c.name customer,
       j.tech_id,j.job_number,u.name tech,coalesce(j.label,j.type) job_type,
       d.discount_type,d.discount_value,
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
@@ -66,6 +67,16 @@ export async function report(env, actor, a = {}) {
     c.invoices.push({ document_id: d.id, number: d.number, date: d.date, job_no: d.job_number || null, total: d.total, balance: bal, age_days: dayDiff(rg.as_of, d.date), bucket: b });
   }
   const outstanding = r2(Object.values(ar.totals).reduce((s, x) => s + x, 0));
+  // v40.29.0: overdue uses the same rule as the Invoices tab (sent/final/partial, balance > 0, due date before the as-of day).
+  const overdue = { count: 0, total: 0, as_of: rg.as_of, invoices: [] };
+  for (const c of Object.values(ar.customers)) for (const i of c.invoices) {
+    const d = inv.get(i.document_id);
+    i.due_date = d?.due_date || null;
+    i.overdue = isOverdue({ kind: 'invoice', status: d?.status, due_date: d?.due_date }, rg.as_of, i.balance);
+    i.days_overdue = i.overdue ? daysOverdue(d, rg.as_of) : 0;
+    if (i.overdue) { overdue.count++; overdue.total = r2(overdue.total + i.balance); overdue.invoices.push({ document_id: i.document_id, number: i.number, customer: c.customer, due_date: i.due_date, balance: i.balance, days_overdue: i.days_overdue }); }
+  }
+  overdue.invoices.sort((a, b) => b.days_overdue - a.days_overdue);
 
   // Sales (ex tax, ex card fee) in range
   const byTech = {}, byType = {}, byMonth = {}, taxM = {};
@@ -87,9 +98,9 @@ export async function report(env, actor, a = {}) {
   const sortKey = (o, k) => Object.values(o).sort((a, b) => String(a[k]).localeCompare(String(b[k])));
   return {
     range: rg, terms_days: terms, note: 'Reporting only, computed from FSM invoices and payments. QuickBooks is the official books. Sales are before tax and card fees. Drafts and voided invoices are ignored.',
-    totals: { invoiced: r2(rangeInv.reduce((s, d) => s + d.total, 0)), invoices: rangeInv.length, collected: r2(collected.reduce((s, p) => s + p.amount, 0)), payments: collected.length, outstanding, card_fees_collected: r2(cardFees),
+    totals: { invoiced: r2(rangeInv.reduce((s, d) => s + d.total, 0)), invoices: rangeInv.length, collected: r2(collected.reduce((s, p) => s + p.amount, 0)), payments: collected.length, outstanding, overdue_count: overdue.count, overdue_total: overdue.total, card_fees_collected: r2(cardFees),
       sales_before_tax: r2(rangeInv.reduce((s, d) => s + d.sub, 0)), tax_billed: r2(rangeInv.reduce((s, d) => s + d.tax, 0)) },
-    aging: { as_of: rg.as_of, buckets: ar.totals, customers: Object.values(ar.customers).sort((a, b) => b.total - a.total) },
+    aging: { as_of: rg.as_of, buckets: ar.totals, overdue, customers: Object.values(ar.customers).sort((a, b) => b.total - a.total) },
     sales: { by_tech: Object.values(byTech).sort((a, b) => b.sales - a.sales), by_job_type: Object.values(byType).sort((a, b) => b.sales - a.sales), by_month: sortKey(byMonth, 'key') },
     payments: { by_method: Object.values(byMethod).sort((a, b) => b.amount - a.amount), card_fees_collected: r2(cardFees), card_fee_pct: wf.card_surcharge_pct },
     sales_tax: { by_month: sortKey(taxM, 'month'), note: 'Filing reference only: confirm rates and amounts with your tax return / QuickBooks.' },

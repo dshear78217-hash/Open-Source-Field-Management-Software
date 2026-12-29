@@ -70,7 +70,7 @@ eq('score: same words, SKU only on one side -> still flagged', sc({ name: 'Dual 
 eq('name: llc/inc/punctuation/order', normName('Zed Example Apartments, LLC') === normName('apartments zed example inc.'), true);
 eq('name: different people differ', normName('Quinn Resident') === normName('Quinn Renter'), false);
 eq('addr: street abbreviations', normAddr('123 N. Main Street, #4') === normAddr('123 n main st 4'), true);
-eq('phone: formatting', normPhone('(520) 555-0111') === normPhone('+1 520.555.0111'), true);
+eq('phone: formatting', normPhone('(555) 555-0111') === normPhone('+1 555.555.0111'), true);
 eq('phone: too short is empty', normPhone('555-0111'), '');
 
 // dual capacitors are two numbers, not a division

@@ -31,7 +31,7 @@ st, c = call('POST', '/customers', {
     'address': '100 E Demo St',
     'city': 'Tucson',
     'zip': '85748',
-    'phone': '5205550100',
+    'phone': '5555550100',
     'force_duplicate': True,
 })
 check('create demo customer', st, 201 if st == 201 else st)  # allow 200

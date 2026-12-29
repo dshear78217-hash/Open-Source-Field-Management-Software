@@ -3,7 +3,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { spawn, execSync } from 'node:child_process';
 const base = (process.env.BASE || 'http://127.0.0.1:8806').replace(/\/$/, '');
-const SH = process.env.SHOTS || '/workspace/test-app6/shots-v40-2'; mkdirSync(SH, { recursive: true });
+const SH = process.env.SHOTS || '/tmp/fsm-shots-v40-2'; mkdirSync(SH, { recursive: true });
 const port = 9900 + Math.floor(Math.random() * 100);
 const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=/tmp/cdp-prop-${port}`, 'about:blank'], { stdio: 'ignore' });
 const sleep = ms => new Promise(r => setTimeout(r, ms));

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const base = (process.argv[2] || 'http://127.0.0.1:8860').replace(/\/$/, '');
-const outdir = process.argv[3] || '/workspace/test-app6/shots-v40';
+const outdir = process.argv[3] || '/tmp/fsm-shots-v40';
 mkdirSync(outdir, { recursive: true });
 
 const port = 9300 + Math.floor(Math.random() * 400);

@@ -38,14 +38,14 @@ PAYLOAD = {
   'price_book': PB,
   'techs': [{'wex_id': 'T-1', 'name': 'casey testerson'}, {'wex_id': 'T-2', 'name': 'Samuel Fakeman'}],
   'customers': [{
-    'wex_id': 'C-ZZ-1', 'name': 'Zed Example Apartments LLC', 'phone': '5205550111', 'email': 'zed@example.invalid', 'customer_type': 'commercial',
+    'wex_id': 'C-ZZ-1', 'name': 'Zed Example Apartments LLC', 'phone': '5555550111', 'email': 'zed@example.invalid', 'customer_type': 'commercial',
     'tags': ['VIP', 'Net30'], 'billing_address': {'address': '9 Billing Way', 'city': 'Tucson', 'state': 'AZ', 'zip': '85702'},
-    'extra_phones': [{'label': 'cell', 'number': '5205550112'}], 'alert_note': 'Call before arriving (fake).', 'notes': 'Fake customer note one.',
-    'contacts': [{'wex_id': 'CT-1', 'name': 'Pat Manager', 'role': 'Property Manager', 'phones': ['5205550113', '5205550114'], 'email': 'pat@example.invalid'}],
+    'extra_phones': [{'label': 'cell', 'number': '5555550112'}], 'alert_note': 'Call before arriving (fake).', 'notes': 'Fake customer note one.',
+    'contacts': [{'wex_id': 'CT-1', 'name': 'Pat Manager', 'role': 'Property Manager', 'phones': ['5555550113', '5555550114'], 'email': 'pat@example.invalid'}],
     'locations': [{'wex_id': 'L-ZZ-1', 'label': 'Building A', 'address': '1 FOUND Test Way', 'city': 'Tucson', 'zip': '85701', 'access_code': 'LOCKBOX-1234', 'gate_code': 'GATE-9876', 'access_notes': 'Fake gate note', 'property_type': 'multi-family',
                    'notes': [{'wex_id': 'N-L1', 'body': 'Fake location note', 'created_at': '2026-11-01T09:00:00-07:00'}]}],
   }, {
-    'wex_id': 'C-ZZ-2', 'name': 'Quinn Resident', 'phone': '5205550122',
+    'wex_id': 'C-ZZ-2', 'name': 'Quinn Resident', 'phone': '5555550122',
     'locations': [{'wex_id': 'L-ZZ-2', 'address': '2 FOUND Test Way', 'zip': '85701'}]}],
   'jobs': [{
     'wex_id': 'J-ZZ-1', 'customer_wex_id': 'C-ZZ-1', 'location_wex_id': 'L-ZZ-1', 'status': 'complete', 'type': 'service call', 'summary': 'Fake no-cool',
@@ -102,7 +102,7 @@ prof = call('GET', f'/customers/{cid}/profile')[1]
 check('customer_type commercial', prof['customer_type'], 'commercial')
 check('tags merged', prof['tags'], ['VIP', 'Net30'])
 check('billing address stored', (prof['billing_address'], prof['billing_city'], prof['billing_zip']), ('9 Billing Way', 'Tucson', '85702'))
-check('extra phone stored', json.loads(prof['extra_phones'])[0]['number'], '5205550112')
+check('extra phone stored', json.loads(prof['extra_phones'])[0]['number'], '5555550112')
 check('alert note stored', prof['alert_note'], 'Call before arriving (fake).')
 # v35: leftover customers.notes is promoted to a regular customer note on profile read
 check('profile notes column cleared after promote', not (prof.get('notes') or '').strip(), True)
@@ -110,8 +110,8 @@ cnotes = call('GET', f'/customers/{cid}/all-notes?kind=customer')[1]
 cbodies = [n['body'] for n in (cnotes.get('items') or cnotes.get('notes') or (cnotes if isinstance(cnotes, list) else []))]
 check('profile text became a customer note', 'Fake customer note one.' in cbodies, True)
 ct = prof['contacts'][0]
-check('contact name/role/phone/email', (ct['name'], ct['role'], ct['role_label'], ct['phone'], ct['email']), ('Pat Manager', 'property_manager', 'Property Manager', '5205550113', 'pat@example.invalid'))
-check('contact extra phone', json.loads(ct['extra_phones'])[0]['number'], '5205550114')
+check('contact name/role/phone/email', (ct['name'], ct['role'], ct['role_label'], ct['phone'], ct['email']), ('Pat Manager', 'property_manager', 'Property Manager', '5555550113', 'pat@example.invalid'))
+check('contact extra phone', json.loads(ct['extra_phones'])[0]['number'], '5555550114')
 loc = prof['locations'][0]
 check('location codes + type', (loc['access_code'], loc['gate_code'], loc['access_notes'], loc['property_type']), ('LOCKBOX-1234', 'GATE-9876', 'Fake gate note', 'apartment'))
 check('location geocoded', round(loc['lat'], 3), 32.222)
@@ -165,7 +165,7 @@ check('re-run: invoice lines not duplicated', len(call('GET', f"/documents/{inv[
 # ---------- merge semantics: update, correct type, never blank, append notes ----------
 P3 = json.loads(json.dumps(PAYLOAD)); P3.pop('price_book')
 P3['customers'][0].update({'customer_type': 'property_manager', 'tags': ['VIP', 'Slow pay'], 'email': '', 'alert_note': '', 'phone': None, 'notes': 'Fake customer note two.',
-                           'extra_phones': ['5205550112', '5205550199']})
+                           'extra_phones': ['5555550112', '5555550199']})
 P3['customers'][0]['locations'][0].update({'access_code': None, 'gate_code': 'GATE-0000', 'property_type': 'office'})
 P3['jobs'][0].update({'status': 'complete', 'actual_end': '2026-12-02T11:00', 'notes': [{'wex_id': 'N-J1', 'body': 'Fake job note A', 'created_at': '2026-12-02T10:30:00Z'}, {'wex_id': 'N-J2', 'body': 'Fake job note C', 'created_at': '2026-12-02T11:05:00Z'}]})
 dd = imp({**P3, 'dry_run': True})
@@ -175,7 +175,7 @@ check('dry_run update: tags union', f['tags']['to'], 'VIP, Net30, Slow pay')
 check('dry_run update: blank email/alert/phone are NOT changes', [k for k in ('email', 'alert_note', 'phone') if k in f], [])
 # Column was already cleared by promote; the importer writes only the new profile text (the first note already lives in the list).
 check('dry_run update: new profile notes text is staged', f.get('notes', {}).get('to'), 'Fake customer note two.')
-check('dry_run update: extra phone added once', json.loads(f['extra_phones']['to'])[-1]['number'], '5205550199')
+check('dry_run update: extra phone added once', json.loads(f['extra_phones']['to'])[-1]['number'], '5555550199')
 lf = fields(rec(dd, 'location', 'L-ZZ-1'))
 check('dry_run update: only the gate code and property type change (codes redacted)', sorted(lf), ['gate_code', 'property_type'])
 check('dry_run update: job actual_end only', sorted(fields(rec(dd, 'job', 'J-ZZ-1'))), ['actual_end'])
@@ -185,7 +185,7 @@ imp(P3)
 prof = call('GET', f'/customers/{cid}/profile')[1]
 loc = prof['locations'][0]
 check('merge: type corrected', prof['customer_type'], 'property_manager')
-check('merge: email/phone not blanked', (prof['email'], prof['phone']), ('zed@example.invalid', '5205550111'))
+check('merge: email/phone not blanked', (prof['email'], prof['phone']), ('zed@example.invalid', '5555550111'))
 check('merge: alert not blanked', prof['alert_note'], 'Call before arriving (fake).')
 check('merge: tags', prof['tags'], ['VIP', 'Net30', 'Slow pay'])
 check('merge: profile notes column stays empty', not (prof.get('notes') or '').strip(), True)

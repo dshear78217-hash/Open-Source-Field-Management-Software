@@ -27,7 +27,7 @@ PDF = base64.b64encode(b'%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Roo
 
 st, tech = call('POST', '/users', {'email': 'r3.tech@example.invalid', 'name': 'Riley Roundthree', 'role': 'tech'})
 BASEP = {
-  'customers': [{'wex_id': 'R3-C1', 'name': 'Roundthree Fake Properties', 'phone': '5205553301', 'locations': [{'wex_id': 'R3-L1', 'label': 'Main', 'address': '31 FOUND Round Way', 'city': 'Tucson', 'zip': '85701'}]}],
+  'customers': [{'wex_id': 'R3-C1', 'name': 'Roundthree Fake Properties', 'phone': '5555553301', 'locations': [{'wex_id': 'R3-L1', 'label': 'Main', 'address': '31 FOUND Round Way', 'city': 'Tucson', 'zip': '85701'}]}],
   'jobs': [{'wex_id': 'R3-J1', 'customer_wex_id': 'R3-C1', 'location_wex_id': 'R3-L1', 'status': 'complete', 'type': 'repair', 'summary': 'Round three fake job', 'scheduled_start': '2026-12-03T09:00', 'scheduled_end': '2026-12-03T11:00',
             'techs': [{'wex_id': 'R3-T1', 'primary': True, 'actual_start': '2026-12-03T09:05', 'actual_end': '2026-12-03T10:50'}], 'equipment_wex_ids': ['R3-E1']}],
   'staff_map': {'R3-T1': 'r3.tech@example.invalid'},
@@ -116,7 +116,7 @@ check('staff map set wex_id on the user', next(u['wex_id'] for u in call('GET', 
 
 # ---- real WEX shapes (fake values): name-only templates, dropdown items, skipped, job_number instances, WEX dates, no auto-attach
 RS = {
-  'customers': [{'wex_id': 'R3-C2', 'name': 'Roundthree Shape Co', 'phone': '5205553302', 'locations': [{'wex_id': 'R3-L2', 'address': '32 FOUND Shape Way', 'city': 'Tucson', 'zip': '85701'}]}],
+  'customers': [{'wex_id': 'R3-C2', 'name': 'Roundthree Shape Co', 'phone': '5555553302', 'locations': [{'wex_id': 'R3-L2', 'address': '32 FOUND Shape Way', 'city': 'Tucson', 'zip': '85701'}]}],
   'jobs': [{'wex_id': 'JOB-7701', 'customer_wex_id': 'R3-C2', 'location_wex_id': 'R3-L2', 'type': 'SYSTEM CHECKUP', 'status': 'idle', 'summary': 'Shape checkup'},
            {'wex_id': 'JOB-7702', 'customer_wex_id': 'R3-C2', 'location_wex_id': 'R3-L2', 'type': 'SERVICE CALL EXTENSIVE', 'status': 'idle', 'summary': 'Shape service'}],
   'checklist_templates': [

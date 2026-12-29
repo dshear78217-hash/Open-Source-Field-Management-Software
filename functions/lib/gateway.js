@@ -59,7 +59,11 @@ export async function idempotent(env, actor, key, fn) {
 
 export function errorResponse(e) {
   const status = e.status || 500;
-  if (status >= 500) console.error(e);
+  if (status >= 500) {
+    // Log the real error server-side, but never send raw internal messages (SQL errors, stack traces) to clients.
+    console.error(e?.stack || e);
+    return json({ error: { message: 'Something went wrong on the server. Please try again; if it keeps happening, tell the office.', status } }, status);
+  }
   return json({ error: { message: e.message, status, ...(e.data ? { data: e.data } : {}) } }, status);
 }
 export { sha256hex };

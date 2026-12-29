@@ -24,7 +24,7 @@ L=$(curl -s -D- -H "$H" -d '{"username":"dana","password":"DanaPass9"}' $B/api/l
 check "POST /api/login 200" "$(echo "$L" | head -1 | tr -d '\r' | awk '{print $2}')" 200
 check "POST /api/login body ok:true" "$(echo "$L" | tr -d '\r' | awk 'BEGIN{p=0} /^$/{p=1;next} p' | python3 -c 'import sys,json;d=json.load(sys.stdin);print(bool(d.get("ok")) and d.get("role")=="tech")')" True
 LC=$(echo "$L" | tr -d '\r' | grep -i '^set-cookie:')
-check "login cookie Path=/ HttpOnly SameSite=Lax name" "$(echo "$LC" | python3 -c 'import sys,re;s=sys.stdin.read().lower();print("ok" if "cpfsm_session=" in s and "httponly" in s and "samesite=lax" in s and "path=/" in s else s.strip()[:200])')" ok
+check "login cookie Path=/ HttpOnly SameSite=Lax name" "$(echo "$LC" | python3 -c 'import sys,re;s=sys.stdin.read().lower();print("ok" if "fsm_session=" in s and "httponly" in s and "samesite=lax" in s and "path=/" in s else s.strip()[:200])')" ok
 DS="Cookie: $(echo "$LC" | sed 's/^[Ss]et-[Cc]ookie: //; s/;.*//')"
 check "tech session /me is dana, role tech" "$(curl -s -H "$DS" $A/me | j 'd["email"]+"|"+d["role"]+"|"+d["auth"]')" "dana.tech@example.com|tech|session"
 check "tech cannot list users or Money" "$(code -H "$DS" $A/users) $(code -H "$DS" $A/money/summary)" "403 403"

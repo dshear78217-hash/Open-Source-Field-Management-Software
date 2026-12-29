@@ -8,7 +8,7 @@ pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1: got '$2' want '$3'"; fail=$((fail+1)); fi; }
 H='content-type: application/json'
 # Local DEV_AUTH admin can call import; production requires an agent key with import scope.
-PAYLOAD='{"techs":[{"wex_id":"T-FAKE-1","name":"Fake Tech","email":"fake.tech@example.invalid"}],"customers":[{"wex_id":"C-FAKE-1","name":"Fake Import Customer","phone":"5205550101","locations":[{"wex_id":"L-FAKE-1","address":"100 Fake St","city":"Tucson","zip":"85701"}]}],"jobs":[{"wex_id":"WEX-FAKE-100","customer_wex_id":"C-FAKE-1","location_wex_id":"L-FAKE-1","tech_wex_id":"T-FAKE-1","status":"scheduled","type":"service call","scheduled_start":"2026-12-02T09:00","notes":"fake only"}],"invoices":[{"wex_id":"WEX-FAKE-INV-1","job_wex_id":"WEX-FAKE-100","status":"open"}]}'
+PAYLOAD='{"techs":[{"wex_id":"T-FAKE-1","name":"Fake Tech","email":"fake.tech@example.invalid"}],"customers":[{"wex_id":"C-FAKE-1","name":"Fake Import Customer","phone":"5555550101","locations":[{"wex_id":"L-FAKE-1","address":"100 Fake St","city":"Tucson","zip":"85701"}]}],"jobs":[{"wex_id":"WEX-FAKE-100","customer_wex_id":"C-FAKE-1","location_wex_id":"L-FAKE-1","tech_wex_id":"T-FAKE-1","status":"scheduled","type":"service call","scheduled_start":"2026-12-02T09:00","notes":"fake only"}],"invoices":[{"wex_id":"WEX-FAKE-INV-1","job_wex_id":"WEX-FAKE-100","status":"open"}]}'
 
 DRY=$(curl -s -H "$H" -d "$(python3 -c "import json,sys;print(json.dumps({**json.loads(sys.argv[1]),'dry_run':True}))" "$PAYLOAD")" $A/import/wex)
 check "dry_run flag" "$(echo "$DRY" | j 'str(d.get("dry_run"))')" True

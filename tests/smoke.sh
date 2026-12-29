@@ -46,9 +46,9 @@ Q=$(curl -s $A/work-queue)
 check "queue: 6 requests + 1 unassigned appt" "$(echo "$Q" | j 'str(d["counts"]["requests"])+"/"+str(d["counts"]["unassigned_appointments"])')" "6/1"
 check "queue labels present" "$(echo "$Q" | j '[i["label"] for i in d["items"]]')" "['SERVICE CALL', 'PROPOSAL', 'SERVICE CALL', 'PROPOSAL', 'SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM CHECKUP']"
 check "customer with an open job: soft warning (409) listing open jobs" "$(curl -s -H "$H" -d '{"customer_id":9,"summary":"again"}' $A/jobs | j 'd["error"]["data"]["open_jobs"][0]["job_no"]')" "J-10010"
-DC=$(curl -s -G --data-urlencode "name=Demo – Priya Raman" --data-urlencode "phone=(520) 555-0149" $A/customers/duplicate-check)
+DC=$(curl -s -G --data-urlencode "name=Demo – Priya Raman" --data-urlencode "phone=(555) 555-0149" $A/customers/duplicate-check)
 check "duplicate check name+phone strong match" "$(echo "$DC" | j 'd["has_strong_match"]')" True
-check "create_customer duplicate refused" "$(code -H "$H" -d '{"name":"Demo – Priya Raman","phone":"520-555-0149","address":"900 W Pretend Ct"}' $A/customers)" 409
+check "create_customer duplicate refused" "$(code -H "$H" -d '{"name":"Demo – Priya Raman","phone":"555-555-0149","address":"900 W Pretend Ct"}' $A/customers)" 409
 S=$(post "{\"tech_id\":2,\"date\":\"$(date -d '+7 hours ago' +%F 2>/dev/null || date +%F)\",\"start\":\"16:30\",\"duration_min\":60}" $A/jobs/10/schedule)
 check "schedule converts same record" "$(echo "$S" | j 'str(d["id"])+"|"+str(d["converted_from_request"])+"|"+d["appointment_status"]')" "10|True|Scheduled"
 check "request left the queue (no duplicate)" "$(curl -s $A/work-queue | j 'd["counts"]["all"]')" 6
@@ -117,8 +117,8 @@ check "read-only agent cannot book" "$(code -H "Authorization: Bearer $RO" -H "$
 check "agent cannot admin" "$(code -H "$AG" $A/agents)" 403
 check "agent cannot set job Opened/Closed" "$(code -H "$AG" -H "$H" -d '{"job_status":"closed"}' $A/jobs/1/job-status)" 403
 check "agent cannot set tech status" "$(code -H "$AG" -H "$H" -d '{"confirm":true,"status":"en_route"}' $A/jobs/9/status)" 403
-NC=$(post '{"name":"Agent Test Customer","phone":"520-555-0199","address":"1 Agent Way","city":"Tucson","lat":32.25,"lng":-110.93}' -H "$AG" $A/customers | j 'd["id"]')
-check "agent create_customer ok, 2nd identical refused" "$(code -H "$AG" -H "$H" -d '{"name":"Agent Test Customer","phone":"520-555-0199","address":"1 Agent Way"}' $A/customers)" 409
+NC=$(post '{"name":"Agent Test Customer","phone":"555-555-0199","address":"1 Agent Way","city":"Tucson","lat":32.25,"lng":-110.93}' -H "$AG" $A/customers | j 'd["id"]')
+check "agent create_customer ok, 2nd identical refused" "$(code -H "$AG" -H "$H" -d '{"name":"Agent Test Customer","phone":"555-555-0199","address":"1 Agent Way"}' $A/customers)" 409
 TOM=$(date -d '+17 hours' +%F)
 SLOT=$(curl -s -H "$AG" "$A/availability?date_from=$TOM&date_to=$TOM&skill=water_heater&customer_id=$NC&duration_min=120" | j 'd["slots"][0]["start"]+"|"+str(d["slots"][0]["tech_id"])')
 BODY="{\"customer_id\":$NC,\"type\":\"water_heater\",\"summary\":\"Agent booked: no hot water\",\"initial_call\":\"No hot water since morning\",\"scheduled_start\":\"${SLOT%%|*}\",\"tech_id\":${SLOT##*|}}"

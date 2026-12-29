@@ -40,7 +40,7 @@ check "open requests card lists every open request" "$(echo "$P" | j 'set([13,17
 check "agreement next visit" "$(curl -s $A/customers/2/profile | j 'd["agreements"][0]["plan_name"]+"|"+str(bool(d["agreements"][0]["next_visit_due"]))')" "Commercial PM (demo plan)|True"
 check "PM manages 3 owners with tenants" "$(echo "$P" | j 'len(d["managed_customers"])')" 3
 check "managed property shows tenants + open jobs" "$(echo "$P" | j '[(m["name"][:12], len(m["tenants"]), m["open_jobs"]) for m in d["managed_customers"] if "Ortega" in m["name"]][0]')" "('Demo – Orteg', 2, 1)"
-check "owner points to PM + bill-to" "$(curl -s $A/customers/15/profile | j 'd["manager"]["name"][:13]+"|"+str(d["bill_to_managed"])')" "Demo – Summit|1"
+check "owner points to PM + bill-to" "$(curl -s $A/customers/15/profile | j 'd["manager"]["name"][:13]+"|"+str(d["bill_to_managed"])')" "Demo – Sample|1"
 check "PM billed-through balance includes owner invoices" "$(echo "$P" | j 'd["billed_through_pm_balance"]')" 342.41
 echo "== timeline (filterable)"
 check "timeline has all kinds" "$(curl -s $A/customers/12/timeline | j 'sorted(set(e["type"] for e in d))')" "['call', 'invoice', 'job', 'message', 'note', 'photo']"
@@ -51,7 +51,7 @@ check "text filter" "$(curl -s "$A/customers/12/timeline?q=boiler" | j 'len(d)>=
 check "newest first" "$(curl -s $A/customers/12/timeline | j 'd[0]["at"]>=d[-1]["at"]')" True
 echo "== search across name/phone/address/serial"
 check "by serial" "$(curl -s "$A/customers/../customers?q=DEMO-SN-32A" | j '[c["id"] for c in d]')" "[15]"
-check "by phone digits (matches contact phones too)" "$(curl -s "$A/customers?q=5205550188" | j '12 in [c["id"] for c in d]')" True
+check "by phone digits (matches contact phones too)" "$(curl -s "$A/customers?q=5555550188" | j '12 in [c["id"] for c in d]')" True
 check "by address" "$(curl -s "$A/customers?q=Imaginary" | j '[c["id"] for c in d]')" "[16]"
 check "by tag" "$(curl -s "$A/customers?q=Do%20not%20service" | j '[c["id"] for c in d]')" "[20]"
 echo "== edit in place (REST)"
@@ -65,7 +65,7 @@ check "link owner to PM + bill to PM" "$(curl -s -X PATCH -H "$H" -d '{"managed_
 check "PATCH location access code" "$(curl -s -X PATCH -H "$H" -d '{"access_code":"Gate 0000","access_notes":"Ring twice"}' $A/locations/9 | j 'd["access_code"]+"|"+d["access_notes"]')" "Gate 0000|Ring twice"
 check "PATCH equipment" "$(curl -s -X PATCH -H "$H" -d '{"filter_size":"16x20x1","warranty_end":"2030-01-01","tonnage":2.5}' $A/equipment/1 | j 'd["filter_size"]+"|"+str(d["tonnage"])')" "16x20x1|2.5"
 check "add equipment with new fields" "$(post '{"unit_type":"Mini-split","brand":"Fujitsu","model":"ASU12","serial":"DEMO-SN-NEW1","install_date":"2025-01-01","warranty_end":"2035-01-01","filter_size":"washable","refrigerant":"R-32"}' $A/locations/9/equipment | j 'd["refrigerant"]')" R-32
-check "add standing contact w/ preferred method" "$(post '{"role":"spouse","name":"Demo – Sam Raman","phone":"520-555-0198","email":"sam@example.com","preferred_contact":"text","location_id":9}' $A/customers/9/contacts | j 'd["preferred_contact"]+"|"+str(d["job_id"])')" "text|None"
+check "add standing contact w/ preferred method" "$(post '{"role":"spouse","name":"Demo – Sam Raman","phone":"555-555-0198","email":"sam@example.com","preferred_contact":"text","location_id":9}' $A/customers/9/contacts | j 'd["preferred_contact"]+"|"+str(d["job_id"])')" "text|None"
 check "contact for another customer's location rejected" "$(code -H "$H" -d '{"name":"x","location_id":1}' $A/customers/9/contacts)" 404
 check "add customer note" "$(post '{"body":"Prefers morning visits."}' $A/customers/9/notes | j 'd["type"]')" customer
 LK=$(post '{"job_id":15}' $A/equipment/1/link | j 'd["history"][0]["job_no"]')
@@ -84,10 +84,10 @@ check "profile writes audited" "$(curl -s "$A/audit?limit=100" | j 'sorted(set(a
 echo "== MCP tools"
 TL=$(mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | j '[t["name"] for t in d["result"]["tools"]]')
 check "profile tools listed" "$(echo "$TL" | python3 -c 'import sys,ast;t=ast.literal_eval(sys.stdin.read());print(all(x in t for x in ["get_customer_profile","add_equipment","add_contact","add_customer_note","search_customers","customer_timeline","update_customer_profile","update_location"]))')" True
-check "mcp get_customer_profile" "$(tool get_customer_profile '{"customer_id":12}' | j 'd["data"]["name"][:13]+"|"+str(len(d["data"]["locations"]))')" "Demo – Summit|3"
+check "mcp get_customer_profile" "$(tool get_customer_profile '{"customer_id":12}' | j 'd["data"]["name"][:13]+"|"+str(len(d["data"]["locations"]))')" "Demo – Sample|3"
 check "mcp add_equipment" "$(tool add_equipment '{"location_id":9,"unit_type":"Heat pump","brand":"Trane","serial":"DEMO-SN-MCP1","idempotency_key":"eq-1"}' | j 'd["data"]["brand"]')" Trane
 check "mcp add_equipment idempotent" "$(tool add_equipment '{"location_id":9,"unit_type":"Heat pump","brand":"Trane","serial":"DEMO-SN-MCP1","idempotency_key":"eq-1"}' >/dev/null; curl -s "$A/customers?q=DEMO-SN-MCP1" | j 'len(d)')" 1
-check "mcp add_contact on customer" "$(tool add_contact '{"customer_id":9,"role":"tenant","name":"Demo – MCP Tenant","phone":"520-555-0100","preferred_contact":"call"}' | j 'd["data"]["role"]')" tenant
+check "mcp add_contact on customer" "$(tool add_contact '{"customer_id":9,"role":"tenant","name":"Demo – MCP Tenant","phone":"555-555-0100","preferred_contact":"call"}' | j 'd["data"]["role"]')" tenant
 check "mcp add_contact on job still works" "$(tool add_contact '{"job_id":15,"role":"on_site","name":"Demo – Doorman"}' | j 'd["err"]')" False
 check "mcp add_customer_note" "$(tool add_customer_note '{"customer_id":9,"body":"Gate sticks."}' | j 'd["data"]["body"]')" "Gate sticks. Entered By Work Flow."
 check "mcp read-only blocked from add_customer_note" "$(tool add_customer_note '{"customer_id":9,"body":"x"}' "$ROH" | j 'd["err"]')" True

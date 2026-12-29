@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 ROOT = os.environ.get("BASE", "http://127.0.0.1:8857")
 BASE = ROOT.rstrip("/") + "/api/v1"
-OUT = Path(os.environ.get("FUZZ_OUT", "/workspace/fuzz-v35"))
+OUT = Path(os.environ.get("FUZZ_OUT", "/tmp/fsm-fuzz-v35"))
 OUT.mkdir(parents=True, exist_ok=True)
 
 OFFICE = {"X-Dev-User": "office@example.com"}
@@ -219,7 +219,7 @@ def add_note(job_id, body="Fixture note"):
 
 # ---------- static esc() audit ----------
 def audit_esc():
-    app = Path("/workspace/test-app6/x/code-plus-fsm-v35/public/app.js").read_text()
+    app = (Path(__file__).resolve().parents[2] / "public" / "app.js").read_text()
     # esc() must exist and encode the five HTML specials
     has = "const esc = v => String(v ?? '').replace(/[&<>\"']/g" in app or "const esc = v => String(v ?? '').replace(/[&<>\"']/g" in app
     # simpler

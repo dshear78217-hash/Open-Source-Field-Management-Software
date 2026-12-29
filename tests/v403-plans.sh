@@ -16,7 +16,7 @@ W=$(node --input-type=module -e "import {nextWindowDue as n} from './functions/l
 check "next window dates" "$W" "2026-12-01 2027-05-01 2026-05-01 2026-11-01 2028-05-01 2027-01-01"
 
 echo "== enroll"
-CID=$(post '{"name":"Plan Test Customer","phone":"520-555-0136","address":"100 W Demo St","city":"Tucson"}' $A/customers | j 'd["id"]')
+CID=$(post '{"name":"Plan Test Customer","phone":"555-555-0136","address":"100 W Demo St","city":"Tucson"}' $A/customers | j 'd["id"]')
 check "tech cannot enroll (403)" "$(code -H "$H" -H "$ALEX" -d '{"customer_id":'$CID',"summer_window":"05","winter_window":"11"}' $A/plans/enroll)" 403
 check "bad summer window (400)" "$(code -H "$H" -d '{"customer_id":'$CID',"summer_window":"11","winter_window":"11"}' $A/plans/enroll)" 400
 TODAY_M=$(TZ=America/Phoenix date +%m)

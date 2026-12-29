@@ -9,7 +9,7 @@ console.log('server:', client.getServerVersion());
 const { tools } = await client.listTools();
 console.log('tools:', tools.map(t => t.name).join(', '));
 const parse = r => JSON.parse(r.content[0].text);
-const cust = parse(await client.callTool({ name: 'create_customer', arguments: { name: 'Demo – MCP Test ' + Date.now(), phone: '520-555-0' + String(Date.now()).slice(-3), address: '1 Fake Way', city: 'Tucson', lat: 32.25, lng: -110.95 } }));
+const cust = parse(await client.callTool({ name: 'create_customer', arguments: { name: 'Demo – MCP Test ' + Date.now(), phone: '555-555-0' + String(Date.now()).slice(-3), address: '1 Fake Way', city: 'Tucson', lat: 32.25, lng: -110.95 } }));
 console.log('customer:', cust.id, cust.name);
 const tomorrow = new Date(Date.now() - 7 * 3600e3 + 864e5).toISOString().slice(0, 10);
 const slots = parse(await client.callTool({ name: 'find_available_slots', arguments: { date_from: tomorrow, date_to: tomorrow, skill: 'maintenance', customer_id: cust.id, duration_min: 90, limit: 3 } }));

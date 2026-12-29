@@ -1,3 +1,8 @@
+import { jobFacetCounts } from './job-facets.js';
+import { isOverdue, daysOverdue } from './overdue.js';
+import { tenantPhoneFromNotes } from './contact-roles.js';
+import * as PW from './plan-windows.js';
+import { planStatus, isCurrentPlan, currentPlanSql, resolvePlanSql, hasPlanEndDate } from './plan-status.js';
 // Business operations shared by the web UI, the REST API (/api/v1) and the MCP server (/mcp).
 // Every function: (env, actor, args, ctx) where ctx = { via: 'ui'|'rest'|'mcp' }.
 import { normEquipType, unitTypeFor, normDate } from './equipment.js';
@@ -9,24 +14,27 @@ import * as PAY from './payments/index.js';
 import { computeTotals, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, statusAfterPayment } from './invoice-math.js';
 import { distanceM, getSettings } from './engine.js';
 import { applyTechStatus, previewStatus, TECH_LABEL, ORDER as TORDER } from './status.js';
-import { nextWindowDue } from './plans.js';
+import { nextWindowDue, withPlanNextVisits, attachQueuePlans } from './plans.js';
 import { jobNo, allocJobNumber, assignDocumentNumber, reserveDocumentNumber, diffFields } from './numbers.js';
 import { emit } from './webhooks.js';
 import { geocode, lookupAddress } from './geocode.js';
 import { parseJobDuration, durationFromArgs, endFromStart, effectiveDurationMin, DEFAULT_JOB_DURATION_MIN } from './duration.js';
 import { attachVisits, ensureLegacyVisits, syncVisitFromJob, visitBlocks } from './visits.js';
+import { notWexSql, isOffice as isOfficeUser, redactWexNoteHistory } from './wex-notes.js';
 import { splitUnit, cleanUnit } from './address-unit.js';
 import { pickMainLocation, decorateServiceLocations, billingFromLocation, locationFromBilling, hasBillingAddress, billingFields } from './service-address.js';
 import { num, isIsoDay, isAzTime, reqStr, optStr, moneyCents, parseTaxRate, MAX_QTY, MAX_UNIT_PRICE, DATE_RANGE_MSG, TIME_RANGE_MSG } from './validate.js';
 import { allIn } from './sql-in.js';
+import * as LS from './list-sort.js';
+import { splitQueue, hasQueueHold, isMaintenanceJob, isHeld } from './queue-rules.js';
 export { geocode, lookupAddress, parseJobDuration, durationFromArgs, endFromStart, effectiveDurationMin, DEFAULT_JOB_DURATION_MIN };
 export { num, isIsoDay, isAzTime, reqStr, optStr, moneyCents, parseTaxRate };
 
 export const JOB_TYPES = ['repair', 'maintenance', 'install', 'swamp_cooler', 'water_heater', 'emergency'];
 export const PRIORITIES = ['low', 'normal', 'high', 'emergency'];
-export const LABELS = ['SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM SWITCHOVER', 'CALLBACK', 'PROPOSAL', 'INSTALL', 'MAINTENANCE', 'SWAMP COOLER', 'WATER HEATER', 'EMERGENCY CALL', 'EMERGENCY SERVICE CALL', 'OVERTIME CALL', 'FOLLOW UP', 'WARRANTY', 'ON CALL', 'RETURN WITH PART'];
+export const LABELS = ['SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM SWITCHOVER', 'CALLBACK', 'PROPOSAL', 'INSTALL', 'MAINTENANCE', 'SWAMP COOLER', 'WATER HEATER', 'EMERGENCY CALL', 'EMERGENCY SERVICE CALL', 'OVERTIME CALL', 'FOLLOW UP', 'WARRANTY', 'ON CALL', 'RETURN WITH PART', 'MEASURE DUCT'];
 /** Labels a NEW job may use (v30): no CALLBACK (visit type) and no ON CALL (schedule indicator). LABELS stays the display list. */
-export const CREATE_LABELS = LABELS.filter(l => l !== 'CALLBACK' && l !== 'ON CALL');
+export const CREATE_LABELS = LABELS.filter(l => l !== 'ON CALL');
 const TYPE_LABEL = { repair: 'SERVICE CALL', maintenance: 'MAINTENANCE', install: 'INSTALL', swamp_cooler: 'SWAMP COOLER', water_heater: 'WATER HEATER', emergency: 'EMERGENCY CALL' };
 const STATUS_ALIAS = { scheduled: 'idle', on_site: 'at_job', onsite: 'at_job', done: 'complete', completed: 'complete' };   // old names still accepted
 const normTechStatus = v => { const k = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_'); return STATUS_ALIAS[k] || k; };
@@ -117,7 +125,28 @@ export async function listAudit(env, actor, a = {}) {
   if (a.q) { w.push('(actor_name LIKE ? OR action LIKE ? OR entity LIKE ? OR entity_number LIKE ? OR detail LIKE ?)'); const q = '%' + a.q + '%'; b.push(q, q, q, q, q); }
   if (a.from) { w.push('at >= ?'); b.push(a.from); }
   if (a.to) { w.push('at <= ?'); b.push(a.to + (String(a.to).length === 10 ? 'T23:59:59Z' : '')); }
+  const extended = LS.hasListOptions(a);
+  const range = extended ? LS.dateRange(a) : null;
+  if (extended && range.active) {
+    const c = LS.dayConditions(LS.sqlDay('at'), range); w.push(c.sql); b.push(...c.binds);
+  }
   const where = w.length ? 'WHERE ' + w.join(' AND ') : '';
+  if (extended && LS.isPaged(a)) {
+    const sorts = {
+      newest: LS.sqlTime('at') + ' DESC, id DESC',
+      oldest: LS.sqlTime('at') + ' ASC, id ASC',
+      actor: LS.sqlText('actor_name') + ', id DESC',
+      action: LS.sqlText('action') + ', id DESC',
+      entity: LS.sqlText('entity') + ', id DESC',
+      via: LS.sqlText('via') + ', id DESC'
+    };
+    const order = LS.own(sorts, a.sort) ? sorts[a.sort] : sorts.newest;
+    const total = Number((await one(env, 'SELECT count(*) n FROM audit_log ' + where, ...b))?.n || 0);
+    const pg = LS.clampPage(a, total);
+    const rows = await all(env, 'SELECT id,actor_type,actor_name,via,action,entity,entity_id,entity_number,detail,at FROM audit_log ' + where + ' ORDER BY ' + order + ' LIMIT ' + pg.limit + ' OFFSET ' + pg.offset, ...b);
+    rows.forEach(r => { try { r.detail = r.detail ? JSON.parse(r.detail) : null; } catch { /* keep string */ } });
+    return { ...LS.envelope(rows, total, pg, range), rows, count: rows.length };
+  }
   const limit = Math.min(+a.limit || 100, 500);
   const rows = await all(env, `SELECT id,actor_type,actor_name,via,action,entity,entity_id,entity_number,detail,at FROM audit_log ${where} ORDER BY id DESC LIMIT ?`, ...b, limit);
   rows.forEach(r => { try { r.detail = r.detail ? JSON.parse(r.detail) : null; } catch { /* keep string */ } });
@@ -130,15 +159,36 @@ export async function entityHistory(env, entity, entity_id, limit = 80) {
   return { rows, count: n, last: rows[0] || null };
 }
 
-export const all = async (env, sql, ...b) => (await env.DB.prepare(sql).bind(...b).all()).results;
-export const one = (env, sql, ...b) => env.DB.prepare(sql).bind(...b).first();
+const isTechActor = a => !!a && a.type === 'user' && a.role === 'tech';
+/** Jobs a tech is on: primary tech, extra job tech, or tech on a (non-deleted) visit. */
+const TECH_JOB_SQL = (alias = 'j') => `(${alias}.tech_id = ?1 OR EXISTS (SELECT 1 FROM job_techs jt WHERE jt.job_id=${alias}.id AND jt.user_id = ?1) OR EXISTS (SELECT 1 FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.job_id=${alias}.id AND vt.user_id = ?1 AND v.deleted_at IS NULL))`;
+export async function techAssignedToJob(env, actor, jobId) {
+  if (!jobId) return false;
+  return !!(await one(env, `SELECT 1 x FROM jobs j WHERE j.id=?2 AND ${TECH_JOB_SQL('j')}`, actor.id, jobId));
+}
+/** Edit history with access control. Office admins and agent keys (read scope) see any entity's history.
+ *  Techs may only read the edit history of jobs they are assigned to; customer and invoice/estimate edit history
+ *  (which can include before/after gate/access codes and money changes) is office-only. */
+export async function entityHistoryFor(env, actor, entity, entity_id) {
+  must(actor, 'read');
+  if (isTechActor(actor)) {
+    if (!Number.isInteger(entity_id) || entity_id <= 0) throw err('id must be a positive integer', 400);
+    if (entity !== 'job') throw err('Edit history for this record is only available to the office', 403);
+    if (!(await one(env, 'SELECT 1 x FROM jobs WHERE id=?', entity_id))) throw err('Job not found', 404);
+    if (!(await techAssignedToJob(env, actor, entity_id))) throw err('Not your job', 403);
+  }
+  return redactWexNoteHistory(env, actor, await entityHistory(env, entity, entity_id));
+}
+
+export const all = async (env, sql, ...b) => (await env.DB.prepare(await resolvePlanSql(env, sql)).bind(...b).all()).results;
+export const one = async (env, sql, ...b) => env.DB.prepare(await resolvePlanSql(env, sql)).bind(...b).first();
 
 /** Per-job totals for lists: non-deleted visits and non-void invoices. Counts only — no money. */
 export async function attachVisitInvoiceCounts(env, jobs) {
   if (!jobs || !jobs.length) return jobs || [];
   const ids = jobs.map(j => j.id).filter(id => id != null);
   if (!ids.length) return jobs;
-  const vrows = await allIn(all, env, ids, (ph, chunk) => [`SELECT job_id, count(*) AS n FROM job_visits WHERE deleted_at IS NULL AND job_id IN (${ph}) GROUP BY job_id`, ...chunk]);
+  const vrows = await allIn(all, env, ids, (ph, chunk) => [`SELECT job_id, count(*) AS n FROM job_visits WHERE deleted_at IS NULL AND status<>'canceled' AND job_id IN (${ph}) GROUP BY job_id`, ...chunk]);
   const irows = await allIn(all, env, ids, (ph, chunk) => [`SELECT job_id, count(*) AS n FROM documents WHERE kind='invoice' AND status!='void' AND job_id IN (${ph}) GROUP BY job_id`, ...chunk]);
   const vmap = new Map(vrows.map(r => [r.job_id, r.n]));
   const imap = new Map(irows.map(r => [r.job_id, r.n]));
@@ -242,8 +292,8 @@ export async function getCustomer(env, actor, { id }) {
   const locations = decorateServiceLocations(c, await all(env, 'SELECT * FROM locations WHERE customer_id=? ORDER BY id', id));
   for (const l of locations) l.equipment = await all(env, 'SELECT * FROM equipment WHERE location_id=? ORDER BY id', l.id);
   return { ...c, locations,
-    jobs: await attachVisitInvoiceCounts(env, (await all(env, 'SELECT id,job_number,type,status,job_status,label,summary,scheduled_start,scheduled_end,tech_id,approval FROM jobs WHERE customer_id=? ORDER BY id DESC LIMIT 50', id)).map(decorate)),
-    agreements: await all(env, 'SELECT * FROM agreements WHERE customer_id=?', id),
+    jobs: await attachVisitInvoiceCounts(env, (await all(env, `SELECT j.id,j.job_number,j.wex_id,j.created_at,j.type,j.status,j.job_status,j.label,j.summary,j.scheduled_start,j.scheduled_end,j.tech_id,j.approval,${LS.jobWorkDay('j')} AS work_date FROM jobs j WHERE j.customer_id=? ORDER BY ${LS.JOB_SORTS.work_desc}`, id)).map(decorate)),
+    agreements: await withPlanNextVisits(env, await all(env, 'SELECT * FROM agreements WHERE customer_id=?', id)),
     documents: await all(env, 'SELECT id,kind,number,status FROM documents WHERE customer_id=? ORDER BY id DESC', id) };
 }
 export async function createCustomer(env, actor, a, ctx) {
@@ -386,7 +436,7 @@ export async function addEquipment(env, actor, a, ctx) {
 /* num() lives in validate.js (rejects NaN / Infinity / non-numbers) and is re-exported above. */
 
 // ---------------- jobs ----------------
-export const JOB_SELECT = `SELECT j.*, c.name customer, c.phone customer_phone, c.customer_type, l.address, l.unit, l.city, l.lat, l.lng, l.geofence_radius_m location_radius_m, l.gate_code, l.access_code loc_access_code, l.access_notes loc_access_notes, l.property_type, l.label location_label, c.do_not_service, c.alert_note customer_alert, (SELECT 1 FROM agreements ag WHERE ag.customer_id=j.customer_id AND ag.active=1 LIMIT 1) customer_plan,
+export const JOB_SELECT = `SELECT j.*, ${LS.jobWorkDay('j')} AS work_date, c.name customer, c.phone customer_phone, c.customer_type, c.customer_type_source, l.address, l.unit, l.city, l.lat, l.lng, l.geofence_radius_m location_radius_m, l.gate_code, l.access_code loc_access_code, l.access_notes loc_access_notes, l.property_type, l.label location_label, c.do_not_service, c.alert_note customer_alert, (SELECT 1 FROM agreements ag WHERE ag.customer_id=j.customer_id AND ${currentPlanSql('ag')} LIMIT 1) customer_plan,
   u.name tech, u.nickname tech_nickname, CASE WHEN u.photo_r2_key IS NOT NULL OR u.photo_data IS NOT NULL THEN 1 ELSE 0 END AS tech_has_photo, u.photo_at AS tech_photo_at, t.name truck FROM jobs j JOIN customers c ON c.id=j.customer_id LEFT JOIN locations l ON l.id=j.location_id
   LEFT JOIN users u ON u.id=j.tech_id LEFT JOIN trucks t ON t.id=j.truck_id`;
 
@@ -484,7 +534,7 @@ export async function findDuplicates(env, actor, a = {}) {
     if (addr && locs.some(l => l.customer_id === c.id && normAddr(l.address) === addr)) m.push('address');
     if (m.length) out.push({ customer_id: c.id, name: c.name, phone: c.phone, addresses: c.addresses, matched: m, strong: m.length >= 2 });
   }
-  for (const d of out) d.open_jobs = await all(env, "SELECT id,job_number job_no,summary,status,scheduled_start FROM jobs WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled')", d.customer_id);
+  for (const d of out) d.open_jobs = await all(env, `SELECT j.id,j.job_number job_no,j.summary,j.status,j.scheduled_start FROM jobs j WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY ${LS.JOB_SORTS.work_desc}`, d.customer_id);
   return { duplicates: out, has_strong_match: out.some(d => d.strong), rule: 'Match on customer name + address + phone; 2 or more matching fields counts as the same customer.' };
 }
 
@@ -497,6 +547,24 @@ export async function attachContacts(env, jobs) {
   const byJob = await allIn(all, env, jobIds, (ph, chunk) => [`SELECT * FROM contacts WHERE job_id IN (${ph})`, ...chunk]);
   const byCust = await allIn(all, env, custIds, (ph, chunk) => [`SELECT * FROM contacts WHERE job_id IS NULL AND customer_id IN (${ph})`, ...chunk]);
   const rows = [...byJob, ...byCust].sort((a, b) => a.id - b.id);
+  const noteRows = await allIn(all, env, [...new Set(jobIds)], (ph, chunk) => [
+    "SELECT id, job_id, body, created_at FROM notes WHERE job_id IN (" + ph + ") AND deleted_at IS NULL AND (body LIKE '%tenant%' OR body LIKE '%renter%' OR body LIKE '%resident%') ORDER BY created_at DESC, id DESC", ...chunk]);
+  noteRows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id - a.id);
+  let profileReady = true;
+  try { await env.DB.prepare('SELECT maintenance_contact_phone FROM customers LIMIT 0').first(); }
+  catch (e) { if (/no such column/i.test(String(e?.message || e))) profileReady = false; else throw e; }
+  const profileByCustomer = new Map();
+  if (profileReady) {
+    const profiles = await allIn(all, env, custIds, (ph, chunk) => [
+      'SELECT c.id, c.main_contact_name, c.main_contact_role, c.maintenance_contact_name, c.maintenance_contact_phone, m.name AS manager_name, m.phone AS manager_phone FROM customers c LEFT JOIN customers m ON m.id=c.managed_by WHERE c.id IN (' + ph + ')', ...chunk]);
+    for (const x of profiles) profileByCustomer.set(x.id, x);
+  } else {
+    const profiles = await allIn(all, env, custIds, (ph, chunk) => [
+      'SELECT c.id, m.name AS manager_name, m.phone AS manager_phone FROM customers c LEFT JOIN customers m ON m.id=c.managed_by WHERE c.id IN (' + ph + ')', ...chunk]);
+    for (const x of profiles) profileByCustomer.set(x.id, x);
+  }
+  const notesByJob = new Map();
+  for (const n of noteRows) { if (!notesByJob.has(n.job_id)) notesByJob.set(n.job_id, []); notesByJob.get(n.job_id).push(n); }
   const jt = await allIn(all, env, jobIds, (ph, chunk) => [`SELECT jt.job_id, jt.is_primary, jt.actual_start, jt.actual_end, u.id, u.name, u.nickname, CASE WHEN u.photo_r2_key IS NOT NULL OR u.photo_data IS NOT NULL THEN 1 ELSE 0 END has_photo, u.photo_at
     FROM job_techs jt JOIN users u ON u.id=jt.user_id WHERE jt.job_id IN (${ph}) ORDER BY jt.is_primary DESC, u.name`, ...chunk]);
   for (const j of jobs) {
@@ -506,7 +574,9 @@ export async function attachContacts(env, jobs) {
     j.techs.sort((x, y) => (y.primary ? 1 : 0) - (x.primary ? 1 : 0));
     j.contacts = [{ role: 'customer', name: j.customer, phone: j.customer_phone, primary: true },
       ...rows.filter(c => c.job_id === j.id || (c.job_id === null && c.customer_id === j.customer_id && (c.location_id == null || c.location_id === j.location_id)))
-        .map(c => ({ id: c.id, role: c.role, role_label: c.role_label, name: c.name, phone: c.phone, email: c.email, notes: c.notes, extra_phones: c.extra_phones }))];
+        .map(c => ({ id: c.id, job_id: c.job_id, location_id: c.location_id, role: c.role, role_label: c.role_label, name: c.name, phone: c.phone, email: c.email, notes: c.notes, extra_phones: c.extra_phones }))];
+    j.profile_contacts = profileByCustomer.get(j.customer_id) || {};
+    j.note_tenant_phone = tenantPhoneFromNotes([...(notesByJob.get(j.id) || []), ...(j.notes ? [{ body: j.notes }] : [])]);
     j.access = { code: j.access_code || j.loc_access_code || j.gate_code || null, gate_code: j.gate_code || null, location_code: j.loc_access_code || null, notes: j.access_notes || j.loc_access_notes || null,
       source: j.access_code ? 'job' : (j.loc_access_code || j.gate_code) ? 'location' : null, property_type: j.property_type || null };
   }
@@ -545,6 +615,7 @@ export async function listJobs(env, actor, a = {}) {
     w.push('(substr(j.scheduled_start,1,10) BETWEEN ? AND ? OR j.id IN (SELECT job_id FROM job_visits WHERE deleted_at IS NULL AND sched_date BETWEEN ? AND ?))'); b.push(lo, hi, lo, hi);
   }
   if (a.status) { w.push('j.status = ?'); b.push(a.status); }
+  if (a.label) { w.push('upper(' + LS.JOB_LABEL_SQL + ') = ?'); b.push(String(a.label).trim().toUpperCase()); }
   if (a.tech_id) { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(+a.tech_id, +a.tech_id, +a.tech_id); }
   if (a.customer_id) { w.push('j.customer_id = ?'); b.push(+a.customer_id); }
   if (a.approval) { w.push('j.approval = ?'); b.push(a.approval); }
@@ -558,7 +629,41 @@ export async function listJobs(env, actor, a = {}) {
   }
   if (a.q) { const raw = String(a.q).trim(); const q = `%${raw}%`; const digits = raw.replace(/\D/g, ''); w.push('(c.name LIKE ? OR j.summary LIKE ? OR l.address LIKE ? OR l.unit LIKE ? OR j.job_number LIKE ? OR (? != "" AND j.job_number = ?))'); b.push(q, q, q, q, q, raw.toUpperCase(), raw.toUpperCase().startsWith('J-') ? raw.toUpperCase() : ('J-' + digits)); }
   if (actor.type === 'user' && actor.role === 'tech') { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(actor.id, actor.id, actor.id); }
-  let rows = (await all(env, `${JOB_SELECT} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${from || to || a.tech_id ? 'j.scheduled_start, j.id' : 'j.id DESC'} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
+  if (LS.hasListOptions(a)) {
+    const range = LS.dateRange(a);
+    if (range.active) {
+      if (a.date_field === 'created' || a.date_field === 'work') {
+        const c = LS.dayConditions(a.date_field === 'work' ? LS.jobWorkDay('j') : LS.sqlDay('j.created_at'), range); w.push(c.sql); b.push(...c.binds);
+      } else {
+        const c = LS.dayConditions(LS.sqlDay('j.scheduled_start'), range);
+        const v = LS.dayConditions(LS.sqlDay('jv.sched_date'), range);
+        w.push('((' + c.sql + ') OR j.id IN (SELECT jv.job_id FROM job_visits jv WHERE jv.deleted_at IS NULL AND ' + v.sql + '))');
+        b.push(...c.binds, ...v.binds);
+      }
+    }
+    const order = LS.own(LS.JOB_SORTS, a.sort) ? LS.JOB_SORTS[a.sort] : (from || to || a.tech_id ? 'j.scheduled_start, j.id' : LS.JOB_SORTS.work_desc);
+    const where = w.length ? 'WHERE ' + w.join(' AND ') : '';
+    if (LS.isPaged(a)) {
+      let rows, total, pg;
+      if (unbilled) {
+        const candidates = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order}`, ...b)).map(decorate);
+        const filtered = await onlyUnbilled(env, candidates, Infinity);
+        total = filtered.length; pg = LS.clampPage(a, total);
+        rows = filtered.slice(pg.offset, pg.offset + pg.limit);
+      } else {
+        total = Number((await one(env, `SELECT count(*) n FROM jobs j JOIN customers c ON c.id=j.customer_id LEFT JOIN locations l ON l.id=j.location_id ${where}`, ...b))?.n || 0);
+        pg = LS.clampPage(a, total);
+        rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${pg.limit} OFFSET ${pg.offset}`, ...b)).map(decorate);
+      }
+      const envl = LS.envelope(await withVisits(env, await attachContacts(env, rows)), total, pg, range);
+      if (a.facets === '1' || a.facets === 1 || a.facets === true) envl.facets = await jobFacetCounts(env, actor, a, { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL: LS.JOB_LABEL_SQL });
+      return envl;
+    }
+    let rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
+    if (unbilled) rows = await onlyUnbilled(env, rows, Math.min(Math.max(+a.limit || 500, 1), 1000));
+    return withVisits(env, await attachContacts(env, rows));
+  }
+  let rows = (await all(env, `${JOB_SELECT} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${from || to || a.tech_id ? 'j.scheduled_start, j.id' : LS.JOB_SORTS.work_desc} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
   if (unbilled) rows = await onlyUnbilled(env, rows, Math.min(Math.max(+a.limit || 500, 1), 1000));
   return withVisits(env, await attachContacts(env, rows));
 }
@@ -572,18 +677,20 @@ export async function getJob(env, actor, { id }) {
   await attachContacts(env, [j]);
   await ensureLegacyVisits(env, [j]);
   await attachVisits(env, [j], { withDeleted: true });
-  j.visit_count = j.visits.filter(v => !v.deleted_at).length;
+  j.visit_count = j.visits.filter(v => !v.deleted_at && v.status !== 'canceled').length;
   j.callback_count = j.callback_count ?? j.visits.filter(v => !v.deleted_at && v.visit_type === 'callback').length;
   j.events = await all(env, `SELECT e.*, u.name user FROM job_events e LEFT JOIN users u ON u.id=e.user_id WHERE job_id=? ORDER BY at, e.id`, id);
   j.equipment = j.location_id ? await all(env, 'SELECT * FROM equipment WHERE location_id=?', j.location_id) : [];
   const wf = await getWorkflow(env);
-  j.documents = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.visit_id,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,
+  j.documents = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,d.visit_id,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c,
       coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=d.id),0) paid
     FROM documents d WHERE d.job_id=? ORDER BY d.id`, id);
   j.documents.forEach(d => {
     d.display_status = docStatusLabel(d);
     d.totals = totalsFromCents(d, d, wf.card_surcharge_pct, d.paid);
+    d.overdue = isOverdue(d, azToday(), d.totals.balance);
+    d.days_overdue = d.overdue ? daysOverdue(d, azToday()) : 0;
     delete d.sub_c; delete d.taxable_c;
   });
   j.billed = j.documents.some(documentIsBilledInvoice);
@@ -604,19 +711,24 @@ export async function getJob(env, actor, { id }) {
     callback_count: j.callback_count || j.visits.filter(v => !v.deleted_at && v.visit_type === 'callback').length,
     total_actual_min: j.total_actual_min, in_progress_min: j.in_progress_min,
     job_level_charges: sumDocs(j.documents.filter(d => !d.visit_id)), visit_charges: sumDocs(j.documents.filter(d => d.visit_id)), charges_total: sumDocs(j.documents) };
-  j.history = await entityHistory(env, 'job', id);
+  j.history = await redactWexNoteHistory(env, actor, await entityHistory(env, 'job', id));
   j.suggestions = await all(env, 'SELECT * FROM job_suggestions WHERE job_id=? AND resolved IS NULL', id);
-  j.notes_list = await all(env, 'SELECT * FROM notes WHERE job_id=? AND deleted_at IS NULL ORDER BY created_at, id', id);
-  j.customer_notes = await all(env, "SELECT * FROM notes WHERE customer_id=? AND type='customer' AND deleted_at IS NULL AND (location_id IS NULL OR location_id IS ?) ORDER BY id", j.customer_id, j.location_id);
+  j.notes_list = await all(env, 'SELECT * FROM notes n WHERE n.job_id=? AND n.deleted_at IS NULL' + await notWexSql(env) + ' ORDER BY n.created_at, n.id', id);
+  j.customer_notes = await all(env, "SELECT * FROM notes n WHERE n.customer_id=? AND n.type='customer' AND n.deleted_at IS NULL AND (n.location_id IS NULL OR n.location_id IS ?)" + await notWexSql(env) + ' ORDER BY n.id', j.customer_id, j.location_id);
   j.prior_notes = j.location_id ? (await all(env, `SELECT n.*, jb.job_number job_no, jb.summary job_summary FROM notes n JOIN jobs jb ON jb.id=n.job_id
-      WHERE n.location_id=? AND n.job_id IS NOT NULL AND n.job_id!=? AND n.type!='customer' AND n.deleted_at IS NULL ORDER BY n.created_at DESC LIMIT 30`, j.location_id, id)) : [];
+      WHERE n.location_id=? AND n.job_id IS NOT NULL AND n.job_id!=? AND n.type!='customer' AND n.deleted_at IS NULL` + await notWexSql(env) + ' ORDER BY n.created_at DESC LIMIT 30', j.location_id, id)) : [];
   j.flags = await all(env, 'SELECT f.*, u.name assignee FROM flags f JOIN users u ON u.id=f.assignee_id WHERE f.job_id=? ORDER BY f.complete, f.due_date, f.id', id);
   j.open_flags = j.flags.filter(f => !f.complete).length;
   j.billing_contact = { name: j.customer, phone: j.customer_phone, note: 'Customer / billing contact (often the property manager)' };
   const ten = j.contacts.find(c => c.role === 'tenant') || (j.tenant_name || j.tenant_phone ? { name: j.tenant_name, phone: j.tenant_phone } : null);
   j.tenant_contact = ten ? { name: ten.name, phone: ten.phone, email: ten.email || null } : null;
   j.checklists = await jobChecklists(env, id);
-  j.job_notes = await all(env, 'SELECT id,type,body,flagged,created_by,created_at,edited_at,edited_by,wex_id FROM notes WHERE job_id=? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC', id);
+  if (j.agreement_id) {
+    const plan = await one(env, 'SELECT * FROM agreements WHERE id=?', j.agreement_id);
+    if (plan && PW.readWindows(plan).length) j.maintenance_plan = (await attachQueuePlans(env, [j]))[0].maintenance_plan;
+  }
+  j.job_notes = await all(env, 'SELECT id,type,body,flagged,created_by,created_at,edited_at,edited_by,wex_id FROM notes n WHERE n.job_id=? AND n.deleted_at IS NULL' + await notWexSql(env) + ' ORDER BY n.created_at DESC, n.id DESC', id);
+  if (isOfficeUser(actor)) { const { listWexNotes } = await import('./wex-notes.js'); j.wex_notes = (await listWexNotes(env, actor, { job_id: id })).items; }
   j.linked_equipment = await all(env, 'SELECT e.id,e.label,e.equip_type,e.unit_type,e.brand,e.model,e.serial FROM job_equipment je JOIN equipment e ON e.id=je.equipment_id WHERE je.job_id=? ORDER BY e.id', id);
   j.files = (await listFiles(env, { type: 'agent', scopes: ['read'] }, { job_id: id })).items;
   j.photos = j.files;
@@ -625,14 +737,20 @@ export async function getJob(env, actor, { id }) {
   j.geofence = { radius_m: j.geofence_radius_m || j.location_radius_m || s.default_radius_m, default_radius_m: s.default_radius_m, location_id: j.location_id || null };
   return j;
 }
-/** v30: Callback is a visit type; On call is a schedule indicator (Settings → On-call schedule). Neither can be a new job's type. */
+/** On call is a schedule indicator (Settings → On-call schedule) and cannot be a job's type. Callback can (v40.22). */
 export function rejectNonJobType(label, type) {
   const l = String(label || ''), t = String(type || '').toLowerCase().replace(/[\s_-]+/g, '');
-  if (/CALLBACK/i.test(l) || t === 'callback') throw err('Callback is a visit type, not a job type', 400);
   if (/\bON[\s_-]?CALL\b/i.test(l) || t === 'oncall') throw err('On call is a schedule indicator, not a job type', 400);
 }
 async function validateJobInput(env, a, partial) {
-  if (a.type !== undefined && /^(callback|on[\s_-]?call)$/i.test(String(a.type))) rejectNonJobType(null, a.type);
+  if (a.type !== undefined && /^on[\s_-]?call$/i.test(String(a.type))) rejectNonJobType(null, a.type);
+  if (a.type !== undefined && /^callback$/i.test(String(a.type))) { if (!a.label) a.label = 'CALLBACK'; a.type = 'repair'; }
+  if (a.type !== undefined && /^(overtime([ _-]call)?|measure[ _-]duct|call[ -]back)$/i.test(String(a.type).trim())) {
+    const native = String(a.type).trim().toLowerCase();
+    const mapped = native.startsWith('overtime') ? 'OVERTIME CALL' : native.startsWith('measure') ? 'MEASURE DUCT' : 'CALLBACK';
+    if (!a.label) a.label = mapped;
+    a.type = 'repair';
+  }
   if (!partial || a.type !== undefined) if (!JOB_TYPES.includes(a.type)) throw err(`type must be one of ${JOB_TYPES.join(', ')}`);
   if (a.priority !== undefined && !PRIORITIES.includes(a.priority)) throw err(`priority must be one of ${PRIORITIES.join(', ')}`);
   for (const k of ['scheduled_start', 'scheduled_end']) if (a[k] != null && !isTime(a[k])) throw err(`${k} must be ${TIME_RANGE_MSG}`);
@@ -660,8 +778,8 @@ export async function updateContact(env, actor, a, ctx) {
   const c = await one(env, 'SELECT * FROM contacts WHERE id=?', a.id);
   if (!c) throw err('Contact not found', 404);
   if (a.role && !CONTACT_ROLES.includes(a.role)) throw err(`contact role must be one of ${CONTACT_ROLES.join(', ')}`);
-  await env.DB.prepare('UPDATE contacts SET role=coalesce(?,role),name=coalesce(?,name),phone=coalesce(?,phone),email=coalesce(?,email),notes=coalesce(?,notes),preferred_contact=coalesce(?,preferred_contact) WHERE id=?')
-    .bind(a.role ?? null, a.name ?? null, a.phone ?? null, a.email ?? null, a.notes ?? null, a.preferred_contact ?? null, a.id).run();
+  await env.DB.prepare('UPDATE contacts SET role_label=CASE WHEN ? IS NOT NULL AND ?<>role THEN NULL ELSE role_label END,role=coalesce(?,role),name=coalesce(?,name),phone=coalesce(?,phone),email=coalesce(?,email),notes=coalesce(?,notes),preferred_contact=coalesce(?,preferred_contact) WHERE id=?')
+    .bind(a.role || null, a.role || null, a.role || null, a.name ?? null, a.phone ?? null, a.email ?? null, a.notes ?? null, a.preferred_contact ?? null, a.id).run();
   await audit(env, actor, ctx, 'contact.update', 'contact', a.id, a);
   return one(env, 'SELECT * FROM contacts WHERE id=?', a.id);
 }
@@ -724,7 +842,7 @@ export async function createJob(env, actor, a, ctx) {
      AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 minutes')`, a.customer_id, loc, a.summary, a.label ? String(a.label).toUpperCase() : '', a.scheduled_start || '', actorLabel(actor));
   if (sameBody && !ctx?.allowDup) throw err(`This looks like the same request submitted twice (${jobNo(sameBody)} was just created with identical details). Open it instead.`, 409, { exact_repeat: true, job_id: sameBody.id, job_no: jobNo(sameBody) });
   if (!(ctx?.allowDup || a.create_anyway || a.force_duplicate)) {
-    const open = await all(env, "SELECT id,job_number,label,type,summary,status,scheduled_start FROM jobs WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY id", a.customer_id);
+    const open = await all(env, `SELECT j.id,j.job_number,j.label,j.type,j.summary,j.status,j.scheduled_start FROM jobs j WHERE customer_id=? AND job_status='opened' AND status NOT IN ('complete','canceled') ORDER BY ${LS.JOB_SORTS.work_desc}`, a.customer_id);
     if (open.length) {
       const list = open.map(o => ({ id: o.id, job_no: jobNo(o), label: o.label || TYPE_LABEL[o.type] || 'SERVICE CALL', summary: o.summary, status: o.status, scheduled_start: o.scheduled_start }));
       const nice = l => l.charAt(0) + l.slice(1).toLowerCase();
@@ -790,6 +908,9 @@ async function returnToServiceQueue(env, actor, j, a, ctx) {
   await env.DB.prepare(`UPDATE jobs SET scheduled_start=NULL, scheduled_end=NULL, tech_id=NULL, truck_id=NULL, status='idle', actual_start=NULL, actual_end=NULL, invoice_prompt=0, job_status='opened', updated_at=? WHERE id=?`).bind(at, j.id).run();
   try { await env.DB.prepare('UPDATE job_visits SET deleted_at=?, updated_at=? WHERE job_id=? AND deleted_at IS NULL').bind(at, at, j.id).run(); } catch { /* pre-0023 */ }
   try { await env.DB.prepare('DELETE FROM job_techs WHERE job_id=?').bind(j.id).run(); } catch { /* older db */ }
+  // Deliberately returning a job to the Service Queue puts it back in the normal queue.
+  if ((isMaintenanceJob(j) || j.queue_hold) && await hasQueueHold(env))
+    await env.DB.prepare('UPDATE jobs SET queue_hold=0 WHERE id=?').bind(j.id).run();
   const who = actorLabel(actor);
   const ended = running ? ` Ended active tech time (${ranMin} min from ${j.actual_start} to ${at}).` : (j.actual_start ? ` Previous job time ${j.actual_start}–${j.actual_end || 'open'} was cleared for a clean queue.` : '');
   const note = `Returned to the Service Queue by ${who}. Previous status: ${TECH_LABEL[j.status] || j.status}. Previous tech: ${j.tech_id ?? 'none'}.${ended} Time-clock punches were not changed.`;
@@ -851,9 +972,6 @@ export async function updateJob(env, actor, a, ctx) {
   if (patch.truck_id === undefined) delete patch.truck_id;
   const schedChange = ['scheduled_start', 'tech_id', 'truck_id'].some(k => k in patch);
   if (schedChange && await needsApproval(env, actor)) patch.approval = 'pending';
-  if (patch.label && /CALLBACK/i.test(String(patch.label)) && !/CALLBACK/i.test(String(j.label || ''))) {
-    throw err('Callback is a visit type, not a job type', 400);
-  }
   if (patch.label && /\bON CALL\b/i.test(String(patch.label)) && !/\bON CALL\b/i.test(String(j.label || ''))) {
     throw err('On call is a schedule indicator, not a job type', 400);
   }
@@ -1028,11 +1146,13 @@ export async function getDocument(env, actor, { id, internal }) {   // `internal
     d.signature = sg ? { name: sg.name, signed_at: sg.signed_at, method: sg.method, captured_by: sg.captured_by, strokes, png: sg.png } : null;   // never ip / user agent
   }
   d.display_status = docStatusLabel(d);
+  d.overdue = isOverdue(d, azToday(), d.totals?.balance);
+  d.days_overdue = d.overdue ? daysOverdue(d, azToday()) : 0;
   d.job_no = d.job_number || null;
   d.history = await entityHistory(env, 'document', id);
   // Invoice notes: only this invoice's own. Older ones not filed to an invoice show here only when this is the job's single invoice.
-  d.invoice_notes = await all(env, `SELECT id,type,body,created_by,created_at,edited_at,edited_by FROM notes WHERE type='invoice' AND deleted_at IS NULL AND (document_id=? OR (document_id IS NULL AND job_id IS NOT NULL AND job_id=? AND (SELECT count(*) FROM documents x WHERE x.job_id=? AND x.kind='invoice')=1)) ORDER BY created_at DESC, id DESC`, id, d.job_id, d.job_id);
-  d.customer_has_plan = !!(await one(env, 'SELECT 1 x FROM agreements WHERE customer_id=? AND active=1', d.customer_id));
+  d.invoice_notes = await all(env, `SELECT id,type,body,created_by,created_at,edited_at,edited_by FROM notes n WHERE n.type='invoice' AND n.deleted_at IS NULL AND (n.document_id=? OR (n.document_id IS NULL AND n.job_id IS NOT NULL AND n.job_id=? AND (SELECT count(*) FROM documents x WHERE x.job_id=? AND x.kind='invoice')=1))` + await notWexSql(env) + ' ORDER BY n.created_at DESC, n.id DESC', id, d.job_id, d.job_id);
+  d.customer_has_plan = !!(await one(env, `SELECT 1 x FROM agreements WHERE customer_id=? AND ${currentPlanSql()}`, d.customer_id));
   d.balance = d.totals.balance;
   if (d.kind === 'invoice' && actor?.role === 'admin' && actor?.type !== 'agent') d.pay = await PAY.invoicePayInfo(env, d).catch(() => null);
   return d;
@@ -1050,15 +1170,23 @@ export async function listDocuments(env, actor, a = {}) {
     w.push('(c.name LIKE ? OR d.number LIKE ? OR IFNULL(d.wex_number,"") LIKE ? OR IFNULL((SELECT job_number FROM jobs WHERE id=d.job_id),"") LIKE ?)');
     b.push(term, term, term, term);
   }
+  const extended = LS.hasListOptions(a) || LS.given(a.limit) || LS.given(a.offset) || LS.given(a.page);
+  const range = extended ? LS.dateRange(a) : null;
+  if (extended && range.active) {
+    const c = LS.dayConditions(LS.sqlDay("(CASE WHEN d.kind='invoice' THEN coalesce(nullif(d.issue_date,''),d.created_at) ELSE d.created_at END)"), range);
+    w.push(c.sql); b.push(...c.binds);
+  }
   const wf = await getWorkflow(env);
-  const rows = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,d.invoice_name,(SELECT u.name FROM jobs jj JOIN users u ON u.id=jj.tech_id WHERE jj.id=d.job_id) tech,d.job_id,d.customer_id,d.created_at,d.created_by,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,d.qb_id,d.qb_exported_at,c.name customer, (SELECT job_number FROM jobs WHERE id=d.job_id) job_no,
+  let rows = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,${extended ? 'd.issue_date,' : ''}d.invoice_name,(SELECT u.name FROM jobs jj JOIN users u ON u.id=jj.tech_id WHERE jj.id=d.job_id) tech,d.job_id,d.customer_id,d.created_at,d.created_by,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,d.qb_id,d.qb_exported_at,c.name customer, (SELECT job_number FROM jobs WHERE id=d.job_id) job_no,
      ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c,
      coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=d.id),0) paid_amt
-     FROM documents d JOIN customers c ON c.id=d.customer_id ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY d.id DESC LIMIT 200`, ...b);
+     FROM documents d JOIN customers c ON c.id=d.customer_id ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY d.id DESC${extended ? '' : ' LIMIT 200'}`, ...b);
   const estIds = rows.filter(r => r.kind === 'estimate').map(r => r.id);
   const conv = {};
   if (estIds.length) {
-    const linked = await allIn(all, env, estIds, (ph, chunk) => [`SELECT id, number, kind, status, source_document_id FROM documents WHERE source_document_id IN (${ph}) ORDER BY id`, ...chunk]);
+    const linked = extended && estIds.length > 90
+      ? await all(env, 'SELECT id, number, kind, status, source_document_id FROM documents WHERE source_document_id IS NOT NULL ORDER BY id')
+      : await allIn(all, env, estIds, (ph, chunk) => [`SELECT id, number, kind, status, source_document_id FROM documents WHERE source_document_id IN (${ph}) ORDER BY id`, ...chunk]);
     for (const x of linked) (conv[x.source_document_id] ||= []).push({ id: x.id, number: x.number, kind: x.kind, status: x.status });
   }
   for (const r of rows) {
@@ -1069,11 +1197,33 @@ export async function listDocuments(env, actor, a = {}) {
       r.proposal_status = life.key; r.proposal_status_label = life.label; r.proposal_muted = life.muted;
     }
     r.display_status = docStatusLabel(r);
-    r.overdue = r.kind === 'invoice' && ['final', 'sent', 'partial'].includes(r.status) && r.balance > 0 && !!r.due_date && r.due_date < azToday();
-    r.days_overdue = r.overdue ? Math.round((Date.parse(azToday()) - Date.parse(r.due_date)) / 864e5) : 0;
+    r.overdue = isOverdue(r, azToday(), r.balance);
+    r.days_overdue = r.overdue ? daysOverdue(r, azToday()) : 0;
   }
-  if (a.proposal_status) return rows.filter(r => r.kind !== 'estimate' || r.proposal_status === a.proposal_status);
-  return rows;
+  if (a.proposal_status) rows = rows.filter(r => r.kind !== 'estimate' || r.proposal_status === a.proposal_status);
+  if (!extended) return rows;
+  const counts = {};
+  if (LS.given(a.list_filter)) {
+    const group = a.list_view === 'proposals' ? 'proposals' : 'invoices';
+    const filters = LS.DOC_FILTERS[group];
+    for (const [k, fn] of Object.entries(filters)) counts[k] = rows.filter(fn).length;
+    if (LS.own(filters, a.list_filter)) rows = rows.filter(filters[a.list_filter]);
+    else throw err('Unknown list filter');
+  }
+  if (LS.own(LS.DOC_SORTS, a.sort)) {
+    const [get, dir] = LS.DOC_SORTS[a.sort];
+    rows = LS.sortRows(rows, get, dir, a.sort === 'oldest' ? (x, y) => x.id - y.id : (x, y) => y.id - x.id);
+  }
+  if (LS.isPaged(a)) {
+    const totals = {
+      total: LS.sumMoney(rows.filter(d => d.status !== 'void'), d => d.total),
+      balance: LS.sumMoney(rows, LS.displayedBalance)
+    };
+    return LS.paginate(rows, a, range, { counts, totals });
+  }
+  const limit = LS.given(a.limit) ? LS.pageArgs(a).limit : 200;
+  const offset = LS.given(a.offset) || LS.given(a.page) ? LS.pageArgs({ ...a, limit }).offset : 0;
+  return rows.slice(offset, offset + limit);
 }
 
 /** Totals for many documents in a few queries. Same math as getDocument / listDocuments (tax, discount, card surcharge, payments). */
@@ -1153,7 +1303,7 @@ export async function jobWorkHistory(env, actor, { id }) {
   const items = [];
   for (const d of docs) {
     const lines = await all(env, 'SELECT name, description, qty FROM line_items WHERE document_id=? ORDER BY id', d.id);
-    const notes = await all(env, `SELECT body, created_at FROM notes WHERE deleted_at IS NULL AND type='invoice' AND (document_id=? OR (job_id=? AND document_id IS NULL)) ORDER BY created_at DESC, id DESC LIMIT 8`, d.id, d.job_id);
+    const notes = await all(env, `SELECT body, created_at FROM notes n WHERE n.deleted_at IS NULL AND n.type='invoice' AND (n.document_id=? OR (n.job_id=? AND n.document_id IS NULL))` + await notWexSql(env) + ' ORDER BY n.created_at DESC, n.id DESC LIMIT 8', d.id, d.job_id);
     items.push({
       document_id: d.id, number: d.number, status: d.status,
       date: d.issue_date || (d.scheduled_start || d.created_at || '').slice(0, 10),
@@ -1254,7 +1404,7 @@ export async function addLine(env, actor, a, ctx, quiet) {
     name = name || book.name;
     description = description || book.description || book.name;
     const wf = await getWorkflow(env);
-    const hasPlan = !!(await one(env, 'SELECT 1 x FROM agreements WHERE customer_id=? AND active=1', d.customer_id));
+    const hasPlan = !!(await one(env, `SELECT 1 x FROM agreements WHERE customer_id=? AND ${currentPlanSql()}`, d.customer_id));
     const want = a.price_tier || tierFor(hasPlan, d.pay_method, wf);   // regular by default; lower only for plan customers / cash
     if (book.kind === 'part') {
       if (receipt != null) { const m = partMarkup(receipt, price ?? (book.regular_price || null)); price = m.unit_price; tier = 'custom'; }
@@ -1424,7 +1574,7 @@ export async function updateDocument(env, actor, a, ctx) {   // = "Save Progress
     await env.DB.prepare('UPDATE documents SET tax_exempt=? WHERE id=?').bind(a.tax_exempt ? 1 : 0, a.id).run();
   }
   if (a.pay_method) {   // re-price book lines: regular for check/card, lower for cash and maintenance-plan customers
-    const hasPlan = !!(await one(env, 'SELECT 1 x FROM agreements WHERE customer_id=? AND active=1', d.customer_id));
+    const hasPlan = !!(await one(env, `SELECT 1 x FROM agreements WHERE customer_id=? AND ${currentPlanSql()}`, d.customer_id));
     const tier = tierFor(hasPlan, a.pay_method);
     for (const l of await all(env, "SELECT l.id,p.regular_price,p.lower_price FROM line_items l JOIN price_book p ON p.id=l.price_book_id WHERE l.document_id=? AND l.price_tier IN ('regular','lower') AND p.kind='service'", a.id)) {
       const price = tier === 'lower' && l.lower_price != null ? l.lower_price : l.regular_price;
@@ -1592,11 +1742,16 @@ export async function deleteDocument(env, actor, a, ctx) {
 export async function listAgreements(env, actor, a = {}) {
   must(actor, 'read');
   const days = +a.due_within_days || 3650;
-  return all(env, `SELECT g.*, c.name customer, l.address,
+  const includeAll = a.include_all === true || a.include_all === '1';
+  const rows = await all(env, `SELECT g.*, c.name customer, l.address,
       CAST(julianday(g.next_visit_due) - julianday(?) AS INTEGER) days_until_due,
       (SELECT id FROM jobs WHERE agreement_id=g.id AND status NOT IN ('complete','canceled') AND job_status='opened' LIMIT 1) open_job_id
     FROM agreements g JOIN customers c ON c.id=g.customer_id LEFT JOIN locations l ON l.id=g.location_id
-    WHERE g.active=1 AND g.next_visit_due <= date(?, '+' || ? || ' days') ORDER BY g.next_visit_due`, azToday(), azToday(), days);
+    ${includeAll ? '' : `WHERE ${currentPlanSql('g')}`} ORDER BY g.next_visit_due`, azToday());
+  const limit = new Date(Date.parse(azToday() + 'T00:00:00Z') + Math.trunc(days) * 86400000).toISOString().slice(0, 10);
+  return (await withPlanNextVisits(env, rows))
+    .filter(g => (includeAll && g.plan_status !== 'active') || (g.next_visit_due ? g.next_visit_due <= limit : days >= 3650))
+    .sort((a, b) => (a.next_visit_due || '9999').localeCompare(b.next_visit_due || '9999'));
 }
 export async function createAgreement(env, actor, a, ctx) {
   must(actor, 'schedule');
@@ -1610,11 +1765,20 @@ export async function scheduleAgreementVisit(env, actor, a, ctx) {
   must(actor, 'schedule');
   const g = await one(env, 'SELECT * FROM agreements WHERE id=?', a.id);
   if (!g) throw err('Agreement not found', 404);
+  if (planStatus(g) === 'cancelled') throw err('This maintenance plan has been cancelled', 409);
+  if (planStatus(g) === 'expired') throw err('This maintenance plan has expired', 409);
   const open = await one(env, "SELECT id, job_number FROM jobs WHERE agreement_id=? AND job_status='opened' AND status NOT IN ('complete','canceled')", g.id);
   if (open) throw err(`This agreement already has an open visit: ${jobNo(open)}. Schedule that one instead of creating a duplicate.`, 409);
   const job = await createJob(env, actor, { customer_id: g.customer_id, location_id: g.location_id, agreement_id: g.id, type: 'maintenance', label: 'MAINTENANCE',
     summary: `${g.plan_name} visit`, scheduled_start: a.scheduled_start, tech_id: a.tech_id, duration_min: 90 }, { ...ctx, allowDup: true });
-  if (g.summer_window && g.winter_window) { // v40.3 PPP: next due = the other window after this one
+  const serviceWindows = PW.readWindows(g);
+  if (serviceWindows.length) {
+    // Keep the due window until its visit is completed; creating the job does not complete it.
+    const [effective] = await withPlanNextVisits(env, [g]);
+    const o = effective?.next_service_window;
+    await env.DB.prepare('UPDATE agreements SET next_visit_due=? WHERE id=?').bind(effective?.next_visit_due ?? null, g.id).run();
+    return { ...job, maintenance_plan: { id: g.id, plan_name: g.plan_name, ...PW.windowForJob(g, job) } };
+  } else if (g.summer_window && g.winter_window) { // v40.3 PPP: next due = the other window after this one
     const base = (g.next_visit_due || azToday()) > azToday() ? g.next_visit_due : azToday();
     await env.DB.prepare('UPDATE agreements SET next_visit_due=? WHERE id=?').bind(nextWindowDue(base, g.summer_window, g.winter_window, true), g.id).run();
   } else {
@@ -1660,22 +1824,39 @@ export async function dashboard(env, actor) {
   const day = azToday();
   const counts = await one(env, `SELECT count(*) total, sum(status='idle') idle, sum(status='en_route') en_route, sum(status='at_job') at_job,
      sum(status='complete') complete, sum(tech_id IS NULL AND status!='canceled') unassigned FROM jobs WHERE substr(scheduled_start,1,10)=?`, day);
-  counts.queue = (await one(env, "SELECT count(*) n FROM jobs WHERE job_status='opened' AND status='idle' AND (scheduled_start IS NULL OR tech_id IS NULL)")).n;
+  const queueJobs = await all(env, "SELECT * FROM jobs WHERE job_status='opened' AND status='idle' AND (scheduled_start IS NULL OR tech_id IS NULL)");
+  const queueSplit = await splitQueue(env, queueJobs);
+  const { queuedVisits } = await import('./visits.js');
+  const qv = await queuedVisits(env);
+  const visible = new Set(queueSplit.visible.map(j => j.id));
+  const deferred = new Set(queueSplit.deferred.map(j => j.id));
+  const extraJobIds = [...new Set(qv.map(v => v.job_id).filter(id => !visible.has(id) && !deferred.has(id)))];
+  const held = await hasQueueHold(env);
+  const extraJobs = extraJobIds.length ? await allIn(all, env, extraJobIds, (ph, chunk) =>
+    [`SELECT id,${held ? 'queue_hold' : 'NULL AS queue_hold'} FROM jobs WHERE id IN (${ph})`, ...chunk]) : [];
+  const heldIds = new Set(extraJobs.filter(isHeld).map(j => j.id));
+  const extras = qv.filter(v => extraJobIds.includes(v.job_id));
+  const additional = qv.filter(v => visible.has(v.job_id) && v.id !== qv.find(x => x.job_id === v.job_id).id &&
+    (!v.sched_date || !v.start_time || String(v.visit_key || '').startsWith('wex-request:')));
+  counts.queue = queueSplit.visible.length + extras.filter(v => !heldIds.has(v.job_id)).length + additional.length;
+  counts.upcoming_maintenance = queueSplit.deferred.length + extras.filter(v => heldIds.has(v.job_id)).length;
   return { date: day, counts,
     jobs: await listJobs(env, actor, { date: day }),
     flags_due: await all(env, `SELECT f.*, u.name assignee, j.job_number job_no, c.name customer FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id
        WHERE f.complete=0 AND f.due_date <= ? ORDER BY f.due_date LIMIT 30`, day),
     invoice_prompts: await invoicePromptRows(env, actor),
-    pending_jobs: (await all(env, `${JOB_SELECT} WHERE j.approval='pending' ORDER BY j.scheduled_start`)).map(decorate),
+    pending_jobs: (await all(env, `${JOB_SELECT} WHERE j.approval='pending' ORDER BY ${LS.JOB_SORTS.work_desc}`)).map(decorate),
     pending_documents: await all(env, "SELECT d.id,d.kind,d.number,d.created_by,c.name customer FROM documents d JOIN customers c ON c.id=d.customer_id WHERE d.status='pending_approval'"),
     suggestions: await all(env, `SELECT s.*, j.summary, c.name customer, u.name tech FROM job_suggestions s JOIN jobs j ON j.id=s.job_id JOIN customers c ON c.id=j.customer_id LEFT JOIN users u ON u.id=j.tech_id WHERE s.resolved IS NULL`),
     agreements_due: await listAgreements(env, actor, { due_within_days: 30 }),
     open_invoices: await (async () => {
       const ids = (await all(env, "SELECT id FROM documents WHERE kind='invoice' AND status IN ('final','sent','partial')")).map(x => x.id);
       const money = await documentMoneyByIds(env, ids);
-      let n = 0, amount = 0;
-      for (const id of ids) { n++; amount += money.get(id)?.balance || 0; }
-      return { n, amount: Math.round(amount * 100) / 100 };
+      let n = 0, amount = 0, odN = 0, odAmount = 0;
+      const dueRows = ids.length ? await all(env, "SELECT id, kind, status, due_date FROM documents WHERE kind='invoice' AND status IN ('final','sent','partial')") : [];
+      const dueBy = new Map(dueRows.map(x => [x.id, x]));
+      for (const id of ids) { const b = money.get(id)?.balance || 0; n++; amount += b; if (isOverdue(dueBy.get(id), azToday(), b)) { odN++; odAmount += b; } }
+      return { n, amount: Math.round(amount * 100) / 100, overdue_n: odN, overdue_amount: Math.round(odAmount * 100) / 100 };
     })() };
 }
 export async function resolveSuggestion(env, actor, a, ctx) {

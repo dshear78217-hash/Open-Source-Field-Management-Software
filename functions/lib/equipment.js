@@ -1,3 +1,4 @@
+import * as LS from './list-sort.js';
 // Equipment units (AC, furnace, heat pump, mini-split, package, other) per customer and service location.
 import { must, err, audit, one, all } from './core.js';
 import { jobNo } from './numbers.js';
@@ -27,8 +28,8 @@ async function decorate(env, e, { files = true } = {}) {
   const cust = cid ? await one(env, 'SELECT id,name FROM customers WHERE id=?', cid) : null;
   const out = { ...e, customer_id: cid, customer: cust?.name || null, location: loc ? { id: loc.id, label: loc.label, address: [loc.address, loc.city, loc.state, loc.zip].filter(Boolean).join(', ') } : null,
     type: e.equip_type || normEquipType(e.unit_type), make: e.brand, active: !!e.active };
-  out.jobs = (await all(env, 'SELECT j.id,j.job_number,j.label,j.type,j.summary,j.status,j.scheduled_start,j.actual_end FROM job_equipment je JOIN jobs j ON j.id=je.job_id WHERE je.equipment_id=? ORDER BY j.id DESC', e.id))
-    .map(j => ({ ...j, job_no: jobNo(j), date: (j.actual_end || j.scheduled_start || '').slice(0, 10) }));
+  out.jobs = (await all(env, `SELECT j.id,j.job_number,j.wex_id,j.label,j.type,j.summary,j.status,j.scheduled_start,j.actual_end,${LS.jobWorkDay('j')} AS work_date FROM job_equipment je JOIN jobs j ON j.id=je.job_id WHERE je.equipment_id=? ORDER BY ${LS.JOB_SORTS.work_desc}`, e.id))
+    .map(j => ({ ...j, job_no: jobNo(j), date: j.work_date || '' }));
   if (files) out.files = (await listFiles(env, { type: 'agent', scopes: ['read'] }, { equipment_id: e.id })).items;
   return out;
 }

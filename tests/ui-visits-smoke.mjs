@@ -34,7 +34,7 @@ const S = await ev(`(async()=>{
   const j=async(u,opt)=>{const r=await fetch(u,{headers:H,...opt}); const t=await r.text(); let d; try{d=JSON.parse(t)}catch{d=t}; if(!r.ok) throw new Error(u+' '+r.status+' '+t.slice(0,300)); return d;};
   const techs=await j('/api/v1/techs'); const tech=techs[0];
   const mkc=(name,phone,type,addr)=>j('/api/v1/customers',{method:'POST',body:JSON.stringify({name,phone,customer_type:type,address:addr,city:'Tucson',state:'AZ',zip:'85701',lat:32.22,lng:-110.97,force_duplicate:true})});
-  const ca=await mkc('UI Merritt Visits','5205550111','commercial','12 Visit Way'); const cb=await mkc('UI Other Job','5205550112','residential','14 Other St');
+  const ca=await mkc('UI Northco Visits','5555550111','commercial','12 Visit Way'); const cb=await mkc('UI Other Job','5555550112','residential','14 Other St');
   const locOf=c=>(c.locations&&c.locations[0]&&c.locations[0].id)||c.location_id;
   const job=b=>j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,...b})});
   const a=await job({customer_id:ca.id,location_id:locOf(ca),type:'install',summary:'Three visit install',scheduled_start:'${DATE}T09:30',scheduled_end:'${DATE}T11:00',tech_id:tech.id});

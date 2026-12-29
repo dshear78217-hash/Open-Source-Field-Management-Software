@@ -22,13 +22,13 @@ def check(name, got, want):
 
 st, users = call('GET', '/users')
 tech = [u for u in users if u.get('role') == 'tech' and u.get('on_schedule')][0]
-st, c = call('POST', '/customers', {'name': 'Glance Test Co', 'phone': '5205550801', 'force_duplicate': True, 'address': '7 Glance St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.2, 'lng': -110.9})
+st, c = call('POST', '/customers', {'name': 'Glance Test Co', 'phone': '5555550801', 'force_duplicate': True, 'address': '7 Glance St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.2, 'lng': -110.9})
 cid = c['id']
 
 # ---- 1. later visits default to Callback
-st, j = call('POST', '/jobs', {'customer_id': cid, 'summary': 'AC out', 'type': 'install', 'label': 'INSTALL', 'create_anyway': True, 'tenant_name': 'Tina Tenant', 'tenant_phone': '5205550802',
+st, j = call('POST', '/jobs', {'customer_id': cid, 'summary': 'AC out', 'type': 'install', 'label': 'INSTALL', 'create_anyway': True, 'tenant_name': 'Tina Tenant', 'tenant_phone': '5555550802',
                                'scheduled_start': '2031-05-05T09:00', 'duration_min': 60, 'tech_id': tech['id'],
-                               'contacts': [{'role': 'tenant', 'name': 'Tina Tenant', 'phone': '5205550802', 'email': 'tina@example.com'}]})
+                               'contacts': [{'role': 'tenant', 'name': 'Tina Tenant', 'phone': '5555550802', 'email': 'tina@example.com'}]})
 jid = j['id']
 v1 = [v for v in call('GET', f'/jobs/{jid}')[1]['visits'] if not v.get('deleted_at')][0]
 check('first visit inherits the job type (Install)', v1['visit_type'], 'install')
@@ -47,7 +47,7 @@ check('Callback is still not a job type', st, 400)
 # ---- 2. job at a glance data
 st, g = call('GET', f'/jobs/{jid}')
 tc = g.get('tenant_contact') or {}
-check('tenant contact has name, phone and email', (tc.get('name'), tc.get('phone'), tc.get('email')), ('Tina Tenant', '5205550802', 'tina@example.com'))
+check('tenant contact has name, phone and email', (tc.get('name'), tc.get('phone'), tc.get('email')), ('Tina Tenant', '5555550802', 'tina@example.com'))
 ten = [x for x in g['contacts'] if x['role'] == 'tenant']
 check('tenant is in job contacts with email', (len(ten) >= 1, any(x.get('email') == 'tina@example.com' for x in ten)), (True, True))
 call('POST', f'/jobs/{jid}/notes', {'body': 'First note'})

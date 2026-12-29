@@ -33,7 +33,7 @@ const S = await ev(`(async()=>{
   const H={'content-type':'application/json','X-Dev-User':'office@example.com'};
   const j=async(u,opt)=>{const r=await fetch(u,{headers:H,...opt}); const t=await r.text(); let d; try{d=JSON.parse(t)}catch{d=t}; if(!r.ok) throw new Error(u+' '+r.status+' '+t.slice(0,300)); return d;};
   const techs=await j('/api/v1/techs'); const tech=techs[0];
-  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'UI Type Colors',phone:'5205550611',address:'21 Color Way',city:'Tucson',state:'AZ',zip:'85701',lat:32.22,lng:-110.97,force_duplicate:true})});
+  const c=await j('/api/v1/customers',{method:'POST',body:JSON.stringify({name:'UI Type Colors',phone:'5555550611',address:'21 Color Way',city:'Tucson',state:'AZ',zip:'85701',lat:32.22,lng:-110.97,force_duplicate:true})});
   const loc=(c.locations&&c.locations[0]&&c.locations[0].id)||c.location_id;
   const job=await j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,customer_id:c.id,location_id:loc,type:'install',label:'INSTALL',summary:'Color install + callback',scheduled_start:'${DATE}T09:30',scheduled_end:'${DATE}T11:00',tech_id:tech.id})});
   const cb=await j('/api/v1/jobs/'+job.id+'/visits',{method:'POST',body:JSON.stringify({date:'${DATE}',start:'13:00',duration_min:60,tech_ids:[tech.id],visit_type:'callback'})});

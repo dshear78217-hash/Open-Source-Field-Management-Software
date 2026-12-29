@@ -32,7 +32,7 @@ const S = await ev(`(async()=>{
   const techs=(await j('/api/v1/techs')).filter(t=>t.id); const t1=techs[0], t2=techs[1]||techs[0];
   const mkc=(name,phone,addr)=>j('/api/v1/customers',{method:'POST',body:JSON.stringify({name,phone,customer_type:'residential',address:addr,city:'Tucson',state:'AZ',zip:'85701',lat:32.22,lng:-110.97,force_duplicate:true})});
   const job=b=>j('/api/v1/jobs',{method:'POST',body:JSON.stringify({create_anyway:true,type:'repair',...b})});
-  const c=await Promise.all([mkc('DnD Alpha','5205550201','1 Drag Ln'),mkc('DnD Bravo','5205550202','2 Drop Dr'),mkc('DnD Charlie','5205550203','3 Block Ave'),mkc('DnD Delta','5205550204','4 Overlap Ct'),mkc('DnD Echo','5205550205','5 Visit Way')]);
+  const c=await Promise.all([mkc('DnD Alpha','5555550201','1 Drag Ln'),mkc('DnD Bravo','5555550202','2 Drop Dr'),mkc('DnD Charlie','5555550203','3 Block Ave'),mkc('DnD Delta','5555550204','4 Overlap Ct'),mkc('DnD Echo','5555550205','5 Visit Way')]);
   const A=await job({customer_id:c[0].id,summary:'Unscheduled long job',duration_min:120});
   const B=await job({customer_id:c[1].id,summary:'Unscheduled no duration'});
   const Cj=await job({customer_id:c[2].id,summary:'Scheduled block one',scheduled_start:'${DATE}T09:00',scheduled_end:'${DATE}T10:30',tech_id:t1.id});

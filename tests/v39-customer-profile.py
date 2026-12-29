@@ -31,7 +31,7 @@ stamp = str(int(time.time()))
 st, cu = call('POST', '/customers', {
     'name': 'V39 Profile ' + stamp,
     'customer_type': 'residential',
-    'phone': '520-111-0001',
+    'phone': '555-111-0001',
     'email': 'before@example.com',
     'preferred_payment': 'check',
     'address': '1 First St',
@@ -53,7 +53,7 @@ mid = mgr['id']
 st, r = call('PATCH', f'/customers/{cid}', {
     'name': 'V39 Profile Edited ' + stamp,
     'customer_type': 'commercial',
-    'phone': '520-555-0199',
+    'phone': '555-555-0199',
     'email': 'after@example.com',
     'preferred_payment': 'card',
     'notes': 'updated note',
@@ -71,7 +71,7 @@ check('PATCH profile all create-form fields', st, 200)
 c = r if isinstance(r, dict) and r.get('id') else call('GET', f'/customers/{cid}')[1]
 check('name updated', c.get('name'), 'V39 Profile Edited ' + stamp)
 check('customer_type updated', c.get('customer_type'), 'commercial')
-check('phone updated', c.get('phone'), '520-555-0199')
+check('phone updated', c.get('phone'), '555-555-0199')
 check('email updated', c.get('email'), 'after@example.com')
 check('preferred_payment updated', c.get('preferred_payment'), 'card')
 # customers.notes is promoted into the notes hub and then cleared

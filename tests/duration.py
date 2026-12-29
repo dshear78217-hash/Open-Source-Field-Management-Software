@@ -23,7 +23,7 @@ def check(name, got, want):
 # staff + customer for imports
 st, users = call('GET', '/users')
 tech = next((u for u in users if u.get('role') == 'tech' and u.get('on_schedule')), users[0])
-st, cust = call('POST', '/customers', {'name': 'Duration Test LLC', 'phone': '5205550299', 'force_duplicate': True,
+st, cust = call('POST', '/customers', {'name': 'Duration Test LLC', 'phone': '5555550299', 'force_duplicate': True,
                                       'address': '9 Duration St', 'city': 'Tucson', 'state': 'AZ', 'zip': '85701', 'lat': 32.22, 'lng': -110.97})
 check('customer created', st in (200, 201) and bool(cust.get('id')), True)
 cid = cust['id']
@@ -41,7 +41,7 @@ check('create duration_minutes 240 sets 9:30–13:30', (j4.get('scheduled_end'),
 
 # 2) import WEX H:MM and start without end
 st, r = call('POST', '/import/wex', {
-    'customers': [{'wex_id': 'DUR-C-1', 'name': 'Duration Import Customer', 'phone': '5205550298',
+    'customers': [{'wex_id': 'DUR-C-1', 'name': 'Duration Import Customer', 'phone': '5555550298',
                    'locations': [{'wex_id': 'DUR-L-1', 'address': '10 Duration Ave', 'city': 'Tucson', 'zip': '85701'}]}],
     'jobs': [
         {'wex_id': 'DUR-J-HMM', 'customer_wex_id': 'DUR-C-1', 'location_wex_id': 'DUR-L-1', 'type': 'repair', 'summary': 'H:MM import',

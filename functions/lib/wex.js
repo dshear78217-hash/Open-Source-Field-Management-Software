@@ -1,3 +1,5 @@
+import { planStatus, isCurrentPlan, currentPlanSql, resolvePlanSql, hasPlanEndDate } from './plan-status.js';
+import * as LS from './list-sort.js';
 // WEX-style workflow pieces: work queue, notes, flags (follow-ups), price book, invoice dictation.
 // See docs/wex-usage.md for the rules these follow.
 import { listTemplates } from './checklists.js';
@@ -6,7 +8,9 @@ import { findItemDuplicates } from './dedupe.js';
 import { must, can, err, audit, one, all, num, getJob, getDocument, createDocument, addLine, updateJob, decorate, attachContacts, assertServiceable, JOB_SELECT, actorLabel, aiSuffix, sigOf, DEFAULT_SIGNATURE, searchBook, canSeeCost, stripCost, getWorkflow, partMarkup, findDuplicates, LABELS, durationFromArgs, endFromStart, DEFAULT_JOB_DURATION_MIN } from './core.js';
 import { isIsoDay } from './validate.js';
 import { emit } from './webhooks.js';
-import { queuedVisits, attachVisits } from './visits.js';
+import { queuedVisits, attachVisits, placeItem } from './visits.js';
+import { attachQueuePlans } from './plans.js';
+import { splitQueue, isHeld } from './queue-rules.js';
 import { allIn } from './sql-in.js';
 import { applyTechStatus } from './status.js';
 import { jobNo } from './numbers.js';
@@ -25,14 +29,26 @@ const createdBy = actor => actorLabel(actor);
 // ---------------- Work queue ----------------
 /** Service requests (no date/tech yet) and unassigned appointments. Scheduling a request converts it - never a second record. */
 export async function getWorkQueue(env, actor, a = {}) {
+  const out = await getWorkQueueDefault(env, actor, a);
+  if (a.sort === 'priority') return out;
+  const compare = (x, y) => LS.compareJobWork(x, y, a.sort === 'work_asc' ? 'asc' : 'desc');
+  out.items = [...out.items].sort(compare);
+  out.upcoming = [...out.upcoming].sort(compare);
+  return out;
+}
+async function getWorkQueueDefault(env, actor, a = {}) {
   must(actor, 'read');
   if (isTechUser(actor)) throw err('Not allowed for your role', 403);
   const rows = (await attachContacts(env, (await all(env, `${JOB_SELECT} WHERE j.job_status='opened' AND j.status='idle' AND (j.scheduled_start IS NULL OR j.tech_id IS NULL)
-     ORDER BY (j.priority='emergency') DESC, j.scheduled_start IS NULL DESC, j.scheduled_start, j.id`)).map(decorate)));
+     ORDER BY ${(a.sort === 'priority') ? "(j.priority='emergency') DESC, j.scheduled_start IS NULL DESC, j.scheduled_start, j.id" : LS.JOB_SORTS.work_desc}`)).map(decorate)));
+  const split = await splitQueue(env, rows);
+  rows.splice(0, rows.length, ...split.visible);
+  const deferred = split.deferred;
   const requests = rows.filter(r => !r.scheduled_start), unassigned = rows.filter(r => r.scheduled_start && !r.tech_id);
   // Visits waiting to be placed (no time yet, or a time but no tech). The job's own first one rides on its row; extra ones from other jobs get their own card.
   const qv = await queuedVisits(env);
-  const rowIds = new Set(rows.map(r => r.id));
+  // A deferred job must not re-enter through the extra-visit path.
+  const rowIds = new Set([...rows, ...deferred].map(r => r.id));
   const extraJobIds = [...new Set(qv.filter(v => !rowIds.has(v.job_id)).map(v => v.job_id))];
   const extraJobs = extraJobIds.length ? (await attachContacts(env, (await allIn(all, env, extraJobIds, (ph, chunk) => [`${JOB_SELECT} WHERE j.id IN (${ph})`, ...chunk])).map(decorate))) : [];
   await attachVisits(env, [...rows, ...extraJobs]);
@@ -43,22 +59,44 @@ export async function getWorkQueue(env, actor, a = {}) {
     r.visit_type = sv?.visit_type ?? null;
     r.visit_type_label = sv?.visit_type_label ?? null;
   }
-  const visitItems = qv.filter(v => !rowIds.has(v.job_id)).map(v => {
+  const allVisitItems = qv.filter(v => !rowIds.has(v.job_id)).map(v => {
     const j = extraJobs.find(x => x.id === v.job_id), sv = (j.visits || []).find(x => x.id === v.id);
     return { ...j, queue_kind: 'unscheduled_visit', visit_id: v.id, visit_seq: v.seq, scheduled_start: sv?.scheduled_start ?? null, scheduled_end: sv?.scheduled_end ?? null,
       duration: sv?.duration ?? j.duration, duration_min: sv?.duration_min ?? j.duration_min,
       visit_type: sv?.visit_type ?? v.visit_type ?? null, visit_type_label: sv?.visit_type_label ?? null };
   });
+  // Every additional pending unscheduled request on a job already in the queue gets its own card.
+  for (const r of rows) {
+    for (const v of qv.filter(x => x.job_id === r.id && x.id !== r.visit_id && (!x.sched_date || !x.start_time || String(x.visit_key || '').startsWith('wex-request:')))) {
+      const sv = (r.visits || []).find(x => x.id === v.id);
+      allVisitItems.push({ ...r, queue_kind: 'unscheduled_visit', visit_id: v.id, visit_seq: v.seq,
+        scheduled_start: sv?.scheduled_start ?? null, scheduled_end: sv?.scheduled_end ?? null,
+        duration: sv?.duration ?? r.duration, duration_min: sv?.duration_min ?? r.duration_min,
+        visit_type: sv?.visit_type ?? v.visit_type ?? null, visit_type_label: sv?.visit_type_label ?? null });
+    }
+  }
+  const visitItems = allVisitItems.filter(v => !isHeld(v));
+  for (const v of allVisitItems.filter(isHeld)) deferred.push({ ...v, queue_deferred: 'hold' });
+  const upcoming = await attachQueuePlans(env, deferred.map(r => ({ ...r, queue_kind: r.queue_kind || (r.scheduled_start ? 'unassigned_appointment' : 'service_request') })));
   const f = a.filter || 'all';
+  if (f === 'upcoming') return { filter: f, counts: { all: rows.length + visitItems.length, requests: requests.length, unassigned_appointments: unassigned.length, unscheduled_visits: visitItems.length, upcoming: upcoming.length }, items: upcoming, upcoming, labels: LABELS };
   const base = (f === 'requests' ? requests : f === 'unassigned' ? unassigned : rows).map(r => ({ ...r, queue_kind: r.scheduled_start ? 'unassigned_appointment' : 'service_request',
     visit_seq: (r.visits || []).find(x => x.id === r.visit_id)?.seq ?? null, visit_type: r.visit_type, visit_type_label: r.visit_type_label }));
   const items = f === 'all' || f === 'visits' ? [...(f === 'visits' ? [] : base), ...visitItems] : base;
-  return { filter: f, counts: { all: rows.length + visitItems.length, requests: requests.length, unassigned_appointments: unassigned.length, unscheduled_visits: visitItems.length },
-    items, labels: LABELS };
+  return { filter: f, counts: { all: rows.length + visitItems.length, requests: requests.length, unassigned_appointments: unassigned.length, unscheduled_visits: visitItems.length, upcoming: upcoming.length },
+    items, upcoming, labels: LABELS };
 }
 /** Schedule a queue item: sets tech + date/time ON THE SAME RECORD (request becomes the appointment). Customer notify stays OFF. */
 export async function scheduleJob(env, actor, a, ctx) {
   must(actor, 'schedule');
+  if (a.visit_id) {
+    const v = await one(env, 'SELECT id,visit_key FROM job_visits WHERE id=? AND job_id=? AND deleted_at IS NULL', +a.visit_id, a.id);
+    if (!v) throw err('Visit not found on this job', 404);
+    if (String(v.visit_key || '').startsWith('wex-request:')) {
+      if (!a.tech_id || !a.date || !a.start) throw err('tech_id, date (YYYY-MM-DD) and start (HH:MM) are required');
+      return placeItem(env, actor, a, ctx);
+    }
+  }
   const j = await one(env, 'SELECT * FROM jobs WHERE id=?', a.id);
   if (!j) throw err('Job not found', 404);
   if (['complete', 'canceled'].includes(j.status)) throw err('This job is already complete/canceled', 409);
@@ -113,7 +151,8 @@ export async function addNote(env, actor, a, ctx) {
 export async function setNoteFlag(env, actor, a, ctx) {
   const n = await one(env, 'SELECT * FROM notes WHERE id=?', a.id);
   if (!n) throw err('Note not found', 404);
-  if (n.type !== 'job') throw err('Only job notes can be flagged', 409);
+  { const WN = await import('./wex-notes.js'); if (!WN.isOffice(actor) && await one(env, `SELECT 1 x FROM notes n WHERE n.id=? AND ${await WN.wexNoteSql(env)}`, n.id)) throw err('Note not found', 404); }
+  if (!['job','proposal','appointment'].includes(n.type)) throw err('Only job notes can be flagged', 409);
   if (isTechUser(actor)) await ownJobOrOffice(env, actor, n.job_id); else must(actor, 'schedule');
   await env.DB.prepare('UPDATE notes SET flagged=? WHERE id=?').bind(a.flagged ? 1 : 0, a.id).run();
   await audit(env, actor, ctx, 'note.flag', 'note', a.id, { flagged: !!a.flagged });
@@ -163,8 +202,31 @@ export async function listFlags(env, actor, a = {}) {
   if (a.status) { w.push("coalesce(f.status, CASE WHEN f.complete=1 THEN 'done' ELSE 'open' END)=?"); b.push(String(a.status)); }
   if (a.open === '1' || a.open === true || a.open === 1) w.push('f.complete=0');
   if (isTechUser(actor)) { w.push('(f.assignee_id=? OR j.tech_id=?)'); b.push(actor.id, actor.id); }
+  const extended = LS.hasListOptions(a);
+  const range = extended ? LS.dateRange(a) : null;
+  if (extended && range.active) {
+    const c = LS.dayConditions(LS.sqlDay('f.due_date'), range); w.push(c.sql); b.push(...c.binds);
+  }
+  const flagSorts = {
+    default: 'f.complete, f.due_date, f.id',
+    newest: LS.sqlTime('f.created_at') + ' DESC, f.id DESC',
+    oldest: LS.sqlTime('f.created_at') + ' ASC, f.id ASC',
+    due_asc: LS.sqlAscNullLast('f.due_date') + ', f.id',
+    due_desc: LS.sqlAscNullLast('f.due_date', 'DESC') + ', f.id',
+    customer: LS.sqlText('c.name') + ', f.id',
+    assignee: LS.sqlText('u.name') + ', f.id',
+    type: LS.sqlText('f.type') + ', f.id',
+    status: 'f.complete, f.due_date, f.id'
+  };
+  const flagOrder = extended && LS.own(flagSorts, a.sort) ? flagSorts[a.sort] : 'f.complete, f.due_date, f.id';
+  if (extended && LS.isPaged(a)) {
+    const total = Number((await one(env, 'SELECT count(*) n FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id ' + (w.length ? 'WHERE ' + w.join(' AND ') : ''), ...b))?.n || 0);
+    const pg = LS.clampPage(a, total);
+    const items = await all(env, 'SELECT f.*, coalesce(f.status, CASE WHEN f.complete=1 THEN ' + "'done'" + ' ELSE ' + "'open'" + ' END) status, u.name assignee, j.job_number job_no, j.summary, c.name customer FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id ' + (w.length ? 'WHERE ' + w.join(' AND ') : '') + ' ORDER BY ' + flagOrder + ' LIMIT ' + pg.limit + ' OFFSET ' + pg.offset, ...b);
+    return LS.envelope(items, total, pg, range);
+  }
   return all(env, `SELECT f.*, coalesce(f.status, CASE WHEN f.complete=1 THEN 'done' ELSE 'open' END) status, u.name assignee, j.job_number job_no, j.summary, c.name customer FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id
-    ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY f.complete, f.due_date, f.id LIMIT 200`, ...b);
+    ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${flagOrder} LIMIT 200`, ...b);
 }
 
 // ---------------- Price book ----------------
@@ -177,6 +239,28 @@ export async function listPriceBook(env, actor, a = {}) {
   if (a.kind) rows = rows.filter(r => r.kind === a.kind);
   if (costs && a.vendor) rows = rows.filter(r => lc(r.vendor) === lc(a.vendor));
   if (!costs) rows = rows.map(r => stripCost({ ...r }));
+  const pbRange = LS.dateRange(a);
+  if (pbRange.active) rows = rows.filter(r => costs && LS.inRange(r.cost_updated_at, pbRange));
+  if (LS.given(a.sort)) {
+    const n = v => v == null || v === '' ? null : +v;
+    const pbSorts = {
+      newest: [r => r.id, 'desc'], oldest: [r => r.id, 'asc'],
+      name: [r => r.name, 'asc'], name_desc: [r => r.name, 'desc'],
+      price_desc: [r => n(r.regular_price), 'desc'], price_asc: [r => n(r.regular_price), 'asc'],
+      category: [r => r.category, 'asc'], sku: [r => r.sku, 'asc'],
+      kind: [r => r.kind, 'asc'], status: [r => r.active === 0 ? 1 : 0, 'asc']
+    };
+    if (costs) {
+      pbSorts.cost_desc = [r => n(r.cost), 'desc'];
+      pbSorts.cost_asc = [r => n(r.cost), 'asc'];
+      pbSorts.vendor = [r => r.vendor, 'asc'];
+      pbSorts.margin_desc = [r => r.cost != null && r.regular_price ? (r.regular_price - r.cost) / r.regular_price : null, 'desc'];
+    }
+    if (LS.own(pbSorts, a.sort)) {
+      const [get, dir] = pbSorts[a.sort];
+      rows = LS.sortRows(rows, get, dir, () => 0);
+    }
+  }
   if (!(a.paged === '1' || a.paged === 1 || a.paged === true)) return rows;
   const limit = Math.min(Math.max(+a.limit || 50, 1), 200), offset = Math.max(+a.offset || 0, 0);
   return { total: rows.length, limit, offset, items: rows.slice(offset, offset + limit) };
@@ -344,7 +428,7 @@ export async function draftInvoiceFromDictation(env, actor, a, ctx) {
   const unresolved = /\b(still|not working|need to order|waiting|come back|follow ?up)\b/i.test(a.transcript || '');
   if (unresolved) questions.push('This sounds unfinished. Consider adding a follow-up flag (Part Order / Awaiting Equipment / Reschedule).');
   // Price every line now so the tech sees the total before approving: regular price, lower only for plan customers / cash.
-  const hasPlan = !!(await one(env, 'SELECT 1 x FROM agreements WHERE customer_id=? AND active=1', j.customer_id));
+  const hasPlan = !!(await one(env, `SELECT 1 x FROM agreements WHERE customer_id=? AND ${currentPlanSql()}`, j.customer_id));
   for (const l of lines) {
     if (l.price_book_id) {
       const b = await one(env, 'SELECT * FROM price_book WHERE id=?', l.price_book_id);

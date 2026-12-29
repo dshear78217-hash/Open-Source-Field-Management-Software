@@ -9,7 +9,7 @@ const FROM = /\bFROM\s+([a-z_][a-z0-9_]*)\b/i;
 const INTO = /^\s*INSERT(?:\s+OR\s+(?:IGNORE|REPLACE))?\s+INTO\s+([a-z_][a-z0-9_]*)\s*\(([^)]+)\)\s*VALUES\s*\(/i;
 const UPDATE = /^\s*UPDATE\s+([a-z_][a-z0-9_]*)\s+SET\s+/i;
 const TABLES = new Set([
-  'users', 'customers', 'locations', 'contacts', 'jobs', 'job_techs', 'notes', 'flags',
+  'users', 'customers', 'agreements', 'locations', 'contacts', 'jobs', 'job_techs', 'notes', 'flags',
   'documents', 'line_items', 'payments', 'price_book', 'equipment', 'job_equipment',
   'checklists', 'checklist_items', 'job_checklists', 'checklist_results', 'job_checklist_docs',
   'checklist_dismissals', 'files', 'file_chunks', 'job_photos', 'audit_log', 'attachments',

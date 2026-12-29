@@ -22,7 +22,7 @@ check "create tech" "$(echo "$U" | j 'd["role"]+"|"+d["skills"]+"|"+d["color"]')
 check "duplicate email refused" "$(code -H "$H" -d '{"name":"X","email":"test.tech@example.com"}' $A/users)" 409
 check "bad skill refused" "$(code -H "$H" -d '{"name":"X","email":"x1@example.com","skills":"plumbing"}' $A/users)" 400
 check "bad color refused" "$(code -H "$H" -d '{"name":"X","email":"x2@example.com","color":"red"}' $A/users)" 400
-check "edit tech skills/color/phone" "$(patch '{"skills":"water_heater","color":"#00AA00","phone":"520-555-0199"}' $A/users/$UID_ | j 'd["skills"]+"|"+d["color"]+"|"+d["phone"]')" "water_heater|#00AA00|520-555-0199"
+check "edit tech skills/color/phone" "$(patch '{"skills":"water_heater","color":"#00AA00","phone":"555-555-0199"}' $A/users/$UID_ | j 'd["skills"]+"|"+d["color"]+"|"+d["phone"]')" "water_heater|#00AA00|555-555-0199"
 T=$(post '{"name":"Truck R5","vehicle_no":"R5-001","plate":"R5PLT","tech_id":'$UID_'}' $A/trucks)
 TID=$(echo "$T" | j 'd["id"]')
 check "create truck, assigned to tech" "$(curl -s $A/trucks | j '[t for t in d if t["id"]==('$TID')][0]["tech"]')" "Test Tech"

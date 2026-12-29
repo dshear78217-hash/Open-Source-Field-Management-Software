@@ -65,7 +65,7 @@ ok('allIn 500 ids does not throw', overLimit === 0, `rows=${rows500.length} quer
 ok('allIn 500 ids stays <= 90 binds', maxBinds <= IN_CHUNK, `maxBinds=${maxBinds}`);
 ok('allIn 500 ids uses 6 chunks', queries === 6, `queries=${queries}`);
 
-const root = pathToFileURL('/workspace/test-app6/x/code-plus-fsm-v40-1-1/functions/lib/').href;
+const root = new URL('../functions/lib/', import.meta.url).href;
 const C = await import(root + 'core.js');
 const V = await import(root + 'visits.js');
 

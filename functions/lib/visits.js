@@ -13,8 +13,23 @@ import { DEFAULT_JOB_DURATION_MIN, parseJobDuration, durationFromArgs, effective
 import { normVisitType, VISIT_TYPE_LABEL, DEFAULT_VISIT_TYPE, defaultNewVisitType, jobTypeKeyFrom } from './types.js';
 import { allIn } from './sql-in.js';
 
-export const VISIT_STATUSES = ['idle', 'en_route', 'at_job', 'complete'];
-export const VISIT_LABEL = { idle: 'Idle', en_route: 'En Route', at_job: 'At Job', complete: 'Complete' };
+
+// v40.29.0: "Undo cancel" puts back the status the visit had before it was canceled (from the audit log), else Idle.
+async function statusBeforeCancel(env, jobId, visitId) {
+  try {
+    const rows = await all(env, "SELECT detail FROM audit_log WHERE action='visit.status' AND entity='job' AND entity_id=? ORDER BY id DESC LIMIT 50", jobId);
+    for (const r of rows) {
+      let d; try { d = JSON.parse(r.detail || '{}'); } catch { continue; }
+      if (+d.visit_id === +visitId && d.to === 'canceled' && ['idle', 'en_route', 'at_job', 'complete'].includes(d.from)) return d.from;
+    }
+  } catch { /* no audit */ }
+  return 'idle';
+}
+
+export const VISIT_STATUSES = ['idle', 'en_route', 'at_job', 'complete', 'canceled'];
+export const VISIT_LABEL = { idle: 'Idle', en_route: 'En Route', at_job: 'At Job', complete: 'Complete', canceled: 'Canceled' };
+/** v40.29.0: a canceled visit stays on the job's visit history but leaves the schedule, boards, tech views and work-date sort. */
+const LIVE = "deleted_at IS NULL AND status<>'canceled'";
 const ORDER = { idle: 0, en_route: 1, at_job: 2, complete: 3 };
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const all = async (env, sql, ...b) => (await env.DB.prepare(sql).bind(...b).all()).results || [];
@@ -30,8 +45,9 @@ export function normVisitStatus(v) {
   if (v === undefined || v === null || v === '') return undefined;
   const s = String(v).trim().toLowerCase().replace(/[\s-]+/g, '_');
   const m = { idle: 'idle', scheduled: 'idle', en_route: 'en_route', enroute: 'en_route', at_job: 'at_job', on_site: 'at_job', in_progress: 'at_job',
-    complete: 'complete', completed: 'complete', done: 'complete', finished: 'complete' }[s];
-  if (!m) throw err(`visit status must be Idle, En Route, At Job or Complete, not ${String(v).slice(0, 20)}`);
+    complete: 'complete', completed: 'complete', done: 'complete', finished: 'complete',
+    canceled: 'canceled', cancelled: 'canceled', cancel: 'canceled' }[s];
+  if (!m) throw err(`visit status must be Idle, En Route, At Job, Complete or Canceled, not ${String(v).slice(0, 20)}`);
   return m;
 }
 /** '9:30', '09:30', '9:30 AM', '1:00 pm' -> 'HH:MM'. */
@@ -66,7 +82,7 @@ function shape(v, techs, now = Date.now()) {
   const actual_min = v.actual_start && v.actual_end ? Math.max(0, Math.round((Date.parse(v.actual_end) - Date.parse(v.actual_start)) / 60000)) : null;
   const running_min = v.actual_start && !v.actual_end && (v.status === 'en_route' || v.status === 'at_job')
     ? Math.max(0, Math.round((now - Date.parse(v.actual_start)) / 60000)) : null;
-  return { id: v.id, job_id: v.job_id, visit_key: v.visit_key, seq: v.seq, visit_no: v.seq,
+  return { id: v.id, job_id: v.job_id, visit_key: v.visit_key, wex_id: v.wex_id ?? null, seq: v.seq, visit_no: v.seq,
     date: v.sched_date, start: v.start_time, end, sched_date: v.sched_date, start_time: v.start_time, end_time: v.end_time,
     scheduled_start: v.sched_date && v.start_time ? `${v.sched_date}T${v.start_time}` : null,
     scheduled_end: v.sched_date && end ? `${v.sched_date}T${end}` : null,
@@ -117,7 +133,7 @@ export async function attachVisits(env, jobs, o = {}) {
   const now = Date.now();
   for (const j of jobs) {
     const mine = vs.filter(v => v.job_id === j.id).map(v => shape(v, ts.filter(t => t.visit_id === v.id).map(t => ({ id: t.id, name: t.name, nickname: t.nickname, primary: t.id === j.tech_id })), now));
-    const active = mine.filter(v => !v.deleted_at);
+    const active = mine.filter(v => !v.deleted_at && v.status !== 'canceled');   // canceled visits stay listed on the job but don't count
     j.visits = mine;
     j.visit_count = active.length;
     // total_actual_min: FINISHED visits only (actual_end - actual_start). in_progress_min: running time of visits that are En Route/At Job now.
@@ -131,7 +147,7 @@ export async function attachVisits(env, jobs, o = {}) {
 
 /** Job-level scheduled_start/end mirror the earliest active visit (back-compat readers). */
 export async function syncJobFromVisits(env, jobId) {
-  const v = await one(env, 'SELECT * FROM job_visits WHERE job_id=? AND deleted_at IS NULL AND sched_date IS NOT NULL ORDER BY sched_date, start_time, seq LIMIT 1', jobId);
+  const v = await one(env, `SELECT * FROM job_visits WHERE job_id=? AND ${LIVE} AND sched_date IS NOT NULL ORDER BY sched_date, start_time, seq LIMIT 1`, jobId);
   if (!v) return;
   const s = `${v.sched_date}T${v.start_time}`, e = `${v.sched_date}T${v.end_time || endFor(v.start_time, visitDuration(v))}`;
   await env.DB.prepare('UPDATE jobs SET scheduled_start=?, scheduled_end=?, updated_at=? WHERE id=? AND (scheduled_start IS NOT ? OR scheduled_end IS NOT ?)').bind(s, e, nowIso(), jobId, s, e).run();
@@ -142,7 +158,7 @@ export async function syncVisitFromJob(env, jobId, prev = null) {
   try {
     const j = await one(env, 'SELECT * FROM jobs WHERE id=?', jobId);
     if (!j || !j.scheduled_start || j.status === 'canceled') return;
-    const act = await all(env, 'SELECT * FROM job_visits WHERE job_id=? AND deleted_at IS NULL ORDER BY sched_date, start_time, seq', jobId);
+    const act = await all(env, `SELECT * FROM job_visits WHERE job_id=? AND ${LIVE} ORDER BY sched_date, start_time, seq`, jobId);
     const date = j.scheduled_start.slice(0, 10), start = j.scheduled_start.slice(11, 16), end = j.scheduled_end ? j.scheduled_end.slice(11, 16) : null;
     const jt = (await all(env, 'SELECT user_id FROM job_techs WHERE job_id=?', jobId)).map(r => r.user_id);
     if (!act.length) {
@@ -164,11 +180,13 @@ export async function syncVisitFromJob(env, jobId, prev = null) {
 /** Job status moved (status.js): mirror it onto the job's only active visit. Never runs the other way. */
 export async function mirrorJobStatusToVisit(env, jobId, to, at) {
   try {
-    const act = await all(env, 'SELECT id FROM job_visits WHERE job_id=? AND deleted_at IS NULL', jobId);
-    if (act.length !== 1 || !VISIT_STATUSES.includes(to)) return;
+    const act = await all(env, `SELECT id FROM job_visits WHERE job_id=? AND ${LIVE}`, jobId);
+    if (act.length !== 1 || !VISIT_STATUSES.includes(to) || to === 'canceled') return;
     await env.DB.prepare(visitStatusSql(to)).bind(...visitStatusBind(to, at), act[0].id).run();
   } catch { /* database without 0023 */ }
 }
+// v40.29.0: canceling a visit or undoing a cancellation changes only the status, so recorded actual times stay as they were.
+const visitStatusOnlySql = () => 'UPDATE job_visits SET status=?, status_at=?, updated_at=? WHERE id=?';
 function visitStatusSql(to) {
   const sets = ['status=?', 'status_at=?', 'updated_at=?'];
   if (to === 'en_route') sets.push('en_route_at=coalesce(en_route_at,?)', 'actual_start=coalesce(actual_start,?)', 'actual_end=NULL');
@@ -289,11 +307,25 @@ export async function updateVisit(env, actor, a, ctx) {
   const ids = await techIdsFrom(env, a);
   const at = nowIso();
   const vtype = (a.visit_type !== undefined || a.type !== undefined) ? (normVisitType(a.visit_type ?? a.type, { allowOncall: v.visit_type === 'oncall' }) ?? v.visit_type ?? DEFAULT_VISIT_TYPE) : (v.visit_type || DEFAULT_VISIT_TYPE);
+  // v40.29.0: office users can cancel a visit (status "canceled") or undo it (any other status) through the visit edit.
+  let newStatus = null;
+  if (a.status !== undefined && a.status !== null && a.status !== '') {
+    newStatus = String(a.status).trim().toLowerCase() === 'uncancel' && v.status === 'canceled' ? await statusBeforeCancel(env, j.id, v.id) : normVisitStatus(a.status);
+    if ((newStatus === 'canceled' || v.status === 'canceled') && !(actor.type === 'user' && actor.role === 'admin')) throw err('Only the office can cancel a visit or undo a cancellation', 403);
+    if (newStatus === v.status) newStatus = null;
+  }
   await env.DB.prepare('UPDATE job_visits SET sched_date=?, start_time=?, end_time=?, duration_min=?, notes=?, visit_type=?, updated_at=? WHERE id=?')
     .bind(date, start, end ?? null, dur !== undefined ? dur : v.duration_min, a.notes !== undefined ? (a.notes ? String(a.notes).slice(0, 2000) : null) : v.notes, vtype, at, v.id).run();
   if (ids !== undefined) {
     await env.DB.prepare('DELETE FROM job_visit_techs WHERE visit_id=?').bind(v.id).run();
     for (const uid of ids) await env.DB.prepare('INSERT OR IGNORE INTO job_visit_techs (visit_id,user_id) VALUES (?,?)').bind(v.id, uid).run();
+  }
+  if (newStatus) {
+    if (newStatus === 'canceled' || v.status === 'canceled') await env.DB.prepare(visitStatusOnlySql()).bind(newStatus, at, at, v.id).run();
+    else await env.DB.prepare(visitStatusSql(newStatus)).bind(...visitStatusBind(newStatus, at), v.id).run();
+    await env.DB.prepare('INSERT INTO job_events (job_id,status,note,source,user_id) VALUES (?,NULL,?,?,?)')
+      .bind(j.id, `Visit #${v.seq} (${date} ${start}): ${VISIT_LABEL[v.status]} → ${VISIT_LABEL[newStatus]}`, 'office', actor.id ?? null).run();
+    await audit(env, actor, ctx, 'visit.status', 'job', j.id, { visit_id: v.id, from: v.status, to: newStatus });
   }
   await after(env, j.id);
   await audit(env, actor, ctx, 'visit.update', 'job', j.id, { visit_id: v.id, date, start, end, tech_ids: ids, visit_type: vtype });
@@ -325,16 +357,20 @@ export async function setVisitStatus(env, actor, a, ctx) {
     const on = j.tech_id === actor.id || await one(env, 'SELECT 1 x FROM job_visit_techs WHERE visit_id=? AND user_id=?', v.id, actor.id) || await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', j.id, actor.id);
     if (!on) throw err('Not your visit', 403);
   } else must(actor, 'admin');
-  const to = normVisitStatus(a.status);
+  const to = String(a.status ?? '').trim().toLowerCase() === 'uncancel' && v.status === 'canceled' ? await statusBeforeCancel(env, j.id, v.id) : normVisitStatus(a.status);
   if (!to) throw err('status is required');
   if (to === v.status) return getVisit(env, j.id, v.id);
+  // v40.29.0: only the office can cancel a visit or undo a cancellation.
+  if ((to === 'canceled' || v.status === 'canceled') && (isTech || actor.role !== 'admin')) throw err('Only the office can cancel a visit or undo a cancellation', 403);
   if (isTech && ORDER[to] < ORDER[v.status]) throw err('Only the office can move a visit backward', 403);
   if (a.expect_status && normVisitStatus(a.expect_status) !== v.status) throw err(`This visit is now ${VISIT_LABEL[v.status]} (someone else changed it). Reload first.`, 409, { current_status: v.status });
   const at = a.at || nowIso();
-  await env.DB.prepare(visitStatusSql(to)).bind(...visitStatusBind(to, at), v.id).run();
+  if (to === 'canceled' || v.status === 'canceled') await env.DB.prepare(visitStatusOnlySql()).bind(to, at, at, v.id).run();
+  else await env.DB.prepare(visitStatusSql(to)).bind(...visitStatusBind(to, at), v.id).run();
   await env.DB.prepare('INSERT INTO job_events (job_id,status,note,source,user_id,lat,lng,at) VALUES (?,NULL,?,?,?,?,?,?)')
     .bind(j.id, `Visit #${v.seq} (${v.sched_date} ${v.start_time}): ${VISIT_LABEL[v.status]} → ${VISIT_LABEL[to]}`, isTech ? 'tech' : 'office', actor.id ?? null, a.lat ?? null, a.lng ?? null, at).run();
   await audit(env, actor, ctx, 'visit.status', 'job', j.id, { visit_id: v.id, from: v.status, to });
+  if (to === 'canceled' || v.status === 'canceled') await syncJobFromVisits(env, j.id);
   return getVisit(env, j.id, v.id);
 }
 
@@ -342,7 +378,7 @@ export async function setVisitStatus(env, actor, a, ctx) {
 export function visitBlocks(jobs, date) {
   const out = [];
   for (const j of jobs) {
-    const vs = (j.visits || []).filter(v => !v.deleted_at && v.date === date);
+    const vs = (j.visits || []).filter(v => !v.deleted_at && v.status !== 'canceled' && v.date === date);
     for (const v of vs) {
       const vt = v.techs || [];
       const primary = vt.find(t => t.id === j.tech_id) || vt[0] || null;
@@ -363,7 +399,10 @@ export function visitBlocks(jobs, date) {
 export async function queuedVisits(env) {
   try {
     return await all(env, `SELECT v.* FROM job_visits v JOIN jobs j ON j.id=v.job_id
-      WHERE v.deleted_at IS NULL AND v.status='idle' AND j.job_status='opened' AND j.status NOT IN ('complete','canceled')
+      WHERE v.deleted_at IS NULL AND v.status='idle'
+        AND ((j.job_status='opened' AND j.status NOT IN ('complete','canceled'))
+          OR v.sched_date IS NULL OR v.start_time IS NULL
+          OR (substr(v.visit_key,1,12)='wex-request:' AND v.status='idle' AND j.status<>'canceled'))
         AND (v.sched_date IS NULL OR v.start_time IS NULL OR NOT EXISTS (SELECT 1 FROM job_visit_techs t WHERE t.visit_id=v.id))
       ORDER BY v.sched_date IS NULL DESC, v.sched_date, v.start_time, v.id`);
   } catch { return []; }   // database without 0023
@@ -383,7 +422,11 @@ export async function placeItem(env, actor, a, ctx) {
   must(actor, 'schedule');
   if (actor.type === 'user' && actor.role === 'tech') throw err('Techs cannot change the schedule', 403);
   const j = await loadJob(env, a.job_id);
-  if (['complete', 'canceled'].includes(j.status)) throw err('This job is already complete/canceled', 409);
+  const requested = a.visit_id ? await one(env, "SELECT * FROM job_visits WHERE id=? AND job_id=? AND deleted_at IS NULL", +a.visit_id, j.id) : null;
+  const pendingRequest = !!requested && requested.status === 'idle' &&
+    (String(requested.visit_key || '').startsWith('wex-request:') || !requested.sched_date || !requested.start_time) &&
+    (['complete'].includes(j.status) || j.job_status === 'closed' || String(requested.visit_key || '').startsWith('wex-request:'));
+  if (j.status === 'canceled' || (j.status === 'complete' && !pendingRequest)) throw err('This job is already complete/canceled', 409);
   const w = visitWindow(a);
   if (!w.date || !w.start) throw err('date (YYYY-MM-DD) and start (HH:MM) are required');
   const techId = a.tech_id === undefined || a.tech_id === null || a.tech_id === '' || +a.tech_id === 0 ? null : +a.tech_id;
@@ -394,6 +437,23 @@ export async function placeItem(env, actor, a, ctx) {
   if (a.visit_id) { target = act.find(v => v.id === +a.visit_id); if (!target) throw err('Visit not found on this job (or removed)', 404); }
   const explicitDur = durationFromArgs(a);
   const prev = { job: snapJob(j), visit: null, created_visit_id: null };
+  if (pendingRequest) {
+    const dur = Math.max(15, explicitDur ?? visitDuration(target, j.duration_min ?? DEFAULT_JOB_DURATION_MIN));
+    const start = w.start, end = endFor(start, dur);
+    const snapshot = await snapVisit(env, target);
+    const chosenType = normVisitType(a.visit_type ?? a.type) || target.visit_type;
+    const at = nowIso();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE job_visits SET sched_date=?, start_time=?, end_time=?, duration_min=?, visit_type=?, updated_at=? WHERE id=?').bind(w.date, start, end, dur, chosenType, at, target.id),
+      env.DB.prepare('DELETE FROM job_visit_techs WHERE visit_id=?').bind(target.id),
+      ...(techId ? [env.DB.prepare('INSERT INTO job_visit_techs (visit_id,user_id) VALUES (?,?)').bind(target.id, techId)] : [])
+    ]);
+    await env.DB.prepare("INSERT INTO job_events (job_id,status,note,source,user_id) VALUES (?,NULL,?,?,?)")
+      .bind(j.id, `Placed on the schedule (visit #${target.seq}): ${w.date} ${start}–${end}${techId ? '' : ', no tech'}`, actor.type === 'agent' ? 'system' : 'office', actor.type === 'user' ? actor.id : null).run();
+    await audit(env, actor, ctx, 'schedule.place', 'job', j.id, { visit_id: target.id, date: w.date, start, tech_id: techId, service_request: true });
+    return { ok: true, job_id: j.id, visit_id: target.id, visit_seq: target.seq, date: w.date, start, end, tech_id: techId,
+      undo: { job_id: j.id, visit_id: target.id, job: snapJob(j), visit: snapshot, created_visit_id: null, set_job_tech: null, job_level: false, service_request: true } };
+  }
   const job_level = act.length <= 1 && (!target || target.id === act[0]?.id);
   let visitId;
   if (job_level) {
@@ -442,8 +502,11 @@ export async function undoPlace(env, actor, a, ctx) {
   must(actor, 'schedule');
   const u = a.undo || a;
   const j = await loadJob(env, a.job_id);
-  if (['complete', 'canceled'].includes(j.status)) throw err('This job is already complete/canceled', 409);
   const vid = +u.visit_id;
+  const undoVisit = vid ? await loadVisit(env, j.id, vid) : null;
+  const undoRequest = !!u.service_request && !!undoVisit && j.status !== 'canceled' &&
+    (String(undoVisit.visit_key || '').startsWith('wex-request:') || (undoVisit.status === 'idle' && (!u.visit?.sched_date || !u.visit?.start_time)));
+  if (['complete', 'canceled'].includes(j.status) && !undoRequest) throw err('This job is already complete/canceled', 409);
   const v = vid ? await loadVisit(env, j.id, vid) : null;
   if (v && (v.deleted_at || v.status !== 'idle')) throw err('That visit changed since (started or removed), so it can no longer be undone', 409);
   if (j.status !== 'idle' && u.job_level) throw err('That job has started, so it can no longer be undone', 409);
@@ -465,7 +528,7 @@ export async function undoPlace(env, actor, a, ctx) {
   }
   if (u.job_level) {
     await env.DB.prepare('UPDATE jobs SET tech_id=?, scheduled_start=?, scheduled_end=?, updated_at=? WHERE id=?').bind(pj.tech_id ? +pj.tech_id : null, pj.scheduled_start ?? null, pj.scheduled_end ?? null, at, j.id).run();
-  } else {
+  } else if (!undoRequest) {
     if (u.set_job_tech && j.tech_id === +u.set_job_tech) await env.DB.prepare('UPDATE jobs SET tech_id=NULL, updated_at=? WHERE id=?').bind(at, j.id).run();
     await after(env, j.id);
   }
