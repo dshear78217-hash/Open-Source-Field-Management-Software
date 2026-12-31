@@ -3,7 +3,7 @@ import { BRAND_TITLE } from '../../public/brand.js';
 // and a manifest (America/Phoenix export time, app version, row counts). Secrets are left out. Admin users only.
 import { err, audit, actorLabel } from './core.js';
 
-export const APP_VERSION = '40.33.0';
+export const APP_VERSION = '40.33.1';
 const PAGE = 500; // rows per read; each query binds 1 parameter (D1 limit is 100)
 // Whole tables that only hold secrets or throwaway state.
 const SKIP_TABLES = /^(_cf_|sqlite_)|^(sessions?|rate_limits|login_attempts|password_resets|auth_tokens|oauth_states|qb_tokens|idempotency|webhook_subscriptions|webhook_deliveries|invoice_view_tokens|payment_sessions)$/i;

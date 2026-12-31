@@ -2027,8 +2027,9 @@ body.layout-new .sched-options{min-width:0}
 .receipt-new{background:#f3fbf5;border-color:#9fd3ad}
 .receipt-needs-price{color:#92400e;font-weight:700}
 @media(max-width:700px){
- .inv-actions{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
- .inv-act{flex:0 0 auto;min-width:132px;min-height:50px;font-size:15px}
+ .inv-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;overflow:visible;width:100%;min-width:0}
+ .inv-actions .inv-act{display:flex;align-items:center;justify-content:center;width:100%;min-width:0;min-height:50px;font-size:15px;line-height:1.25;padding:8px 6px;white-space:normal;overflow-wrap:anywhere;text-align:center}
+ .inv-actions>.inv-act:last-child:nth-child(odd){grid-column:1/-1}
  .inv-stats{grid-template-columns:repeat(3,minmax(0,1fr))!important}
  .inv-stats .card{padding:8px}
  .inv-stats strong{font-size:20px}
@@ -2050,4 +2051,48 @@ body.layout-new .sched-options{min-width:0}
  .inv-quick-table tr{border:1px solid var(--line);border-radius:10px;margin-bottom:6px;padding:6px}
  .inv-quick-table td{border:0;display:flex;justify-content:space-between;align-items:center;gap:8px}
 }
+
+/* v40.33.1 Receipt review — shared by Inventory and job receipt uploads, in Classic and New layouts. */
+.ops-dialog.inv-dialog.inv-receipt{width:min(960px,95vw);max-width:95vw}
+.inv-receipt .ops-form{grid-template-columns:minmax(0,1fr)}
+.inv-receipt .receipt-row>*{min-width:0;max-width:100%}
+.inv-receipt .receipt-row,.inv-receipt .receipt-row b,.inv-receipt .receipt-row small,.inv-receipt .receipt-source{
+ white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:visible
+}
+.receipt-part-wrap{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;position:relative}
+.receipt-part-wrap>select,.receipt-part-wrap>.receipt-full-name{grid-area:1/1;min-width:0}
+.inv-receipt .ops-form .receipt-part-wrap>select{width:100%;height:100%;color:transparent;text-overflow:clip}
+.inv-receipt .receipt-part-wrap>select option{color:var(--ink);background:#fff}
+.receipt-full-name{align-self:center;pointer-events:none;padding:9px 34px 9px 11px;font-size:16px;line-height:1.4;font-weight:400;color:var(--ink);white-space:normal;overflow-wrap:anywhere;user-select:none}
+.inv-receipt .ops-form textarea[data-name]{min-height:42px;line-height:1.4;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-weight:400}
+#jr-rows .receipt-row{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px}
+#jr-rows .receipt-row small{display:block;margin-top:4px}
+@media(min-width:701px){
+ #receipt-rows .receipt-row{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-start;padding:12px}
+ #receipt-rows .receipt-source{flex:0 0 100%}
+ #receipt-rows .receipt-part{flex:1 1 100%}
+ #receipt-rows .receipt-new>.receipt-part,#receipt-rows [data-namewrap]{flex:1 1 calc(50% - 12px);order:1}
+ #receipt-rows .receipt-source{order:0}
+ #receipt-rows .receipt-row>label:not(.receipt-part):not([data-namewrap]){flex:1 1 140px;order:2}
+ #receipt-rows .receipt-row>button[data-rem]{flex:0 0 auto;order:2;align-self:flex-end}
+}
+@media(max-width:700px){
+ .ops-dialog.inv-dialog.inv-receipt{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;border:0;overflow-x:hidden}
+ #receipt-rows .receipt-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ #receipt-rows .receipt-part,#receipt-rows [data-namewrap]{grid-column:1/-1}
+ #jr-rows .receipt-row{grid-template-columns:minmax(0,1fr)}
+ .inv-receipt .receipt-suggestion .btn{white-space:normal;max-width:100%}
+}
+@media(max-width:700px) and (min-width:521px){
+ .inv-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .inv-actions>.inv-act:last-child:nth-child(odd){grid-column:auto}
+}
+
+/* Keep receipt checkboxes beside their labels and show the part dropdown indicator. */
+.ops-dialog.inv-receipt .receipt-row label.ops-check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+.ops-dialog.inv-receipt .receipt-row label.ops-check input[type=checkbox]{width:18px;height:18px;min-height:0;flex:0 0 18px;margin:0}
+.receipt-part-wrap::after{content:"";position:absolute;right:15px;top:50%;width:8px;height:8px;border-right:2px solid #52677a;border-bottom:2px solid #52677a;transform:translateY(-70%) rotate(45deg);pointer-events:none}
+.inv-receipt .ops-form .receipt-part-wrap>select{appearance:none;-webkit-appearance:none}
+#receipt-rows .receipt-source{overflow:visible}
+
 @media print { .used-list .ops-actions, .used-list .used-range, .used-list .used-actions, nav, header, .sidebar { display:none !important; } .used-list .card { break-inside: avoid; border: 1px solid #999; } }
