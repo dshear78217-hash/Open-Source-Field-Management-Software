@@ -53,6 +53,7 @@ export async function jobTimeline(env, actor, { id, limit }) {
 /** All notes for a customer across the three kinds, each labeled with its type and where it lives. */
 export async function customerAllNotes(env, actor, { id, kind, limit }) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech') throw err('Customer-wide records are office only; open the assigned job for site details', 403);
   if (!(await one(env, 'SELECT 1 x FROM customers WHERE id=?', id))) throw err('Customer not found', 404);
   await promoteProfileNotes(env, actor, id);
   const rows = await all(env, `SELECT n.*, j.job_number, j.summary job_summary, d.number doc_number, d.kind doc_kind, l.label location_label

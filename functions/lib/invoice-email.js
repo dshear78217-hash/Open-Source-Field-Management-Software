@@ -504,7 +504,7 @@ export async function getPublicInvoice(env, token) {
   if (!row) throw err('Invoice not found', 404);
   const now = new Date().toISOString();
   if (row.revoked_at || row.status === 'void' || row.expires_at <= now) throw err('Invoice not found', 404);
-  const d = await one(env, `SELECT d.id, d.kind, d.number, d.wex_number, d.status, d.tax_rate, d.tax_exempt, d.discount_type, d.discount_value, d.pay_method,
+  const d = await one(env, `SELECT d.id, d.kind, d.number, d.wex_number, d.status, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value, d.pay_method,
       d.notes, d.issue_date, d.payment_terms, d.due_date, d.job_id,
       c.name customer, l.address, l.unit, l.city, l.state, l.zip, j.job_number job_no
     FROM documents d JOIN customers c ON c.id=d.customer_id

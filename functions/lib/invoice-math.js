@@ -22,12 +22,13 @@ export function totalsFromCents({ sub_c, taxable_c }, doc = {}, surchargePct = 0
   const rate = (doc.tax_exempt ? 0 : (+doc.tax_rate || 0));
   const tax_c = Math.max(0, Math.round(taxableAfter_c * rate / 100 + 1e-7));
   const base_c = sub_c - disc_c + tax_c;
-  const sur_c = doc.pay_method === 'card' ? Math.round(base_c * (+surchargePct || 0) / 100 + 1e-7) : 0;
+  const effectiveSurcharge = doc.card_surcharge_pct_snapshot == null ? (+surchargePct || 0) : Number(doc.card_surcharge_pct_snapshot);
+  const sur_c = doc.pay_method === 'card' ? Math.round(base_c * effectiveSurcharge / 100 + 1e-7) : 0;
   const total_c = base_c + sur_c;
   const paid_c = cents(paid);
   return { subtotal: usd(sub_c), discount: usd(disc_c), discount_type: doc.discount_type || null, discount_value: dv,
     taxable: usd(taxableAfter_c), tax_rate: rate, tax: usd(tax_c), tax_exempt: doc.tax_exempt ? 1 : 0,
-    card_surcharge_pct: doc.pay_method === 'card' ? (+surchargePct || 0) : 0, card_surcharge: usd(sur_c),
+    card_surcharge_pct: doc.pay_method === 'card' ? effectiveSurcharge : 0, card_surcharge: usd(sur_c),
     total: usd(total_c), paid: usd(paid_c), balance: usd(total_c - paid_c) };
 }
 
@@ -55,7 +56,7 @@ export function sqlDocTotal(alias = 'd', surchargePct = 5) {
   const sub = `coalesce((SELECT sum(CAST(round(li.qty*li.unit_price*100) AS INTEGER)) FROM line_items li WHERE li.document_id=${alias}.id),0)`;
   const taxable = `coalesce((SELECT sum(CAST(round(li.qty*li.unit_price*100) AS INTEGER)) FROM line_items li WHERE li.document_id=${alias}.id AND li.taxable=1),0)`;
   const rawDisc = `CASE WHEN ${alias}.discount_type='percent' THEN CAST(round(${sub} * min(max(coalesce(${alias}.discount_value,0),0),100) / 100.0) AS INTEGER) WHEN ${alias}.discount_type='amount' THEN CAST(round(max(coalesce(${alias}.discount_value,0),0)*100) AS INTEGER) ELSE 0 END`;
-  return `(SELECT (base_c + CASE WHEN ${alias}.pay_method='card' THEN CAST(round(base_c * ${pct} / 100.0) AS INTEGER) ELSE 0 END) / 100.0 FROM (
+  return `(SELECT (base_c + CASE WHEN ${alias}.pay_method='card' THEN CAST(round(base_c * coalesce(${alias}.card_surcharge_pct_snapshot,${pct}) / 100.0) AS INTEGER) ELSE 0 END) / 100.0 FROM (
     SELECT sub_c - disc_c + CASE WHEN coalesce(${alias}.tax_exempt,0) THEN 0 ELSE max(0, CAST(round((CASE WHEN sub_c > 0 THEN taxable_c - CAST(round(disc_c * 1.0 * taxable_c / sub_c) AS INTEGER) ELSE taxable_c END) * coalesce(${alias}.tax_rate,0) / 100.0) AS INTEGER)) END AS base_c
     FROM (SELECT ${sub} AS sub_c, ${taxable} AS taxable_c, CASE WHEN ${sub} > 0 THEN min(${rawDisc}, ${sub}) ELSE 0 END AS disc_c)
   ))`;

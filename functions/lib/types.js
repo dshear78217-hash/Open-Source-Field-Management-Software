@@ -48,7 +48,7 @@ export const JOB_TYPE_LABEL = Object.fromEntries(TYPE_CATALOG.map(t => [t.key, t
 /** Every type shares one color for jobs and visits. */
 export const SHARED_TYPE_KEYS = TYPE_KEYS;
 /** Accepted jobs.label values. */
-export const JOB_LABELS = [...TYPE_CATALOG.map(t => t.jobLabel).filter(Boolean), 'EMERGENCY SERVICE CALL'];
+export const JOB_LABELS = [...TYPE_CATALOG.map(t => t.jobLabel).filter(Boolean), 'EMERGENCY SERVICE CALL', 'CANCELLED', 'NO CHARGE', 'LOW PRIORITY', 'PORTABLE PICKUP'];
 export const JOB_CREATE_LABELS = [...JOB_CREATE_TYPES.map(t => t.jobLabel).filter(Boolean), 'EMERGENCY SERVICE CALL'];
 
 /** v31: every visit after the first (seq > 1) with no type picked is a Callback (changeable). The first visit inherits the job's type. A job can also be created as a Callback (v40.22). */

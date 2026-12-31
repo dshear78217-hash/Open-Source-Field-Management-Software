@@ -1,6 +1,6 @@
 // v40.30.0 Contact picker: every phone number on file for one job (or one customer), plus tenant
 // numbers written in the notes of THAT job and its visits. Read-only: SELECT statements only.
-import { must, err, one, all } from './core.js';
+import { must, err, one, all, techCanReadJob } from './core.js';
 import { wexNoteSql } from './wex-notes.js';
 
 // North American numbers: 555-555-1234, (555) 555-1234, 5555551234, 555.555.1234, +1 555 555 1234.
@@ -247,12 +247,7 @@ export async function jobContactPicker(env, actor, { id }) {
   must(actor, 'read');
   const j = await one(env, 'SELECT id, customer_id, location_id, tech_id, tenant_name, tenant_phone, job_number FROM jobs WHERE id=?', id);
   if (!j) throw err('Job not found', 404);
-  if (actor.type === 'user' && actor.role === 'tech') {
-    const on = j.tech_id === actor.id
-      || await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', id, actor.id)
-      || await one(env, 'SELECT 1 x FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.job_id=? AND vt.user_id=? AND v.deleted_at IS NULL', id, actor.id);
-    if (!on) throw err('Not your job', 403);
-  }
+  if(actor.type==='user'&&actor.role==='tech'&&!(await techCanReadJob(env,actor,id)))throw err('Not your job',403);
   const cust = await customerRow(env, j.customer_id);
   const contacts = await all(env, 'SELECT * FROM contacts WHERE job_id=? OR (job_id IS NULL AND customer_id=? AND (location_id IS NULL OR location_id IS ?)) ORDER BY id', id, j.customer_id, j.location_id);
   const listed = customerListed({ ...cust, tenant_phone: j.tenant_phone, tenant_name: j.tenant_name }, contacts, { jobId: id, locationId: j.location_id });
@@ -264,6 +259,7 @@ export async function jobContactPicker(env, actor, { id }) {
 
 export async function customerContactPicker(env, actor, { id, location_id = null }) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech') throw err('Customer-wide records are office only; open the assigned job for site details', 403);
   const cust = await customerRow(env, id);
   if (!cust) throw err('Customer not found', 404);
   // Customer page: contacts on file only (customer-level and location-level). No job notes.

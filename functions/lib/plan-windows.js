@@ -8,6 +8,8 @@ const FULL = ['January','February','March','April','May','June','July','August',
 const pad = n => String(n).padStart(2, '0');
 
 export const PLAN_DETAIL_COLUMNS = ['windows','annual_price','contract_total','billing_terms','cancelled','cancelled_at'];
+// v40.31.0: WEX plan details FSM had no place for (migration 0050).
+export const PLAN_WEX_COLUMNS = ['plan_notes','contract_terms','visit_count','visits_remaining','payments_applied','remaining_balance'];
 
 const known = new WeakMap();
 export async function hasPlanWindows(env) {
@@ -290,6 +292,53 @@ export function planDetails(p, existing = null) {
 }
 
 export function hasDetailInput(p) {
-  return ['windows','service_windows','annual_price','contract_total','billing_terms','billing_frequency','plan_template_payment_schedule_options','status','cancelled_at','date_canceled']
+  return ['windows','service_windows','annual_price','contract_total','billing_terms','billing_frequency','plan_template_payment_schedule_options','status','cancelled_at','date_canceled',
+    'plan_notes','notes','description','contract_terms','visit_count','visits_included','visits_remaining','remaining_visits','payments_applied','remaining_balance','contract_balance']
     .some(k => present(p[k]) && !(Array.isArray(p[k]) && k === 'plan_template_payment_schedule_options' && !p[k].length));
+}
+
+// ---------- v40.31.0: WEX plan details ----------
+let wexColsReady = null;
+export async function hasPlanWexColumns(env) {
+  if (wexColsReady) return true;
+  try { await env.DB.prepare('SELECT plan_notes, contract_terms, visit_count, visits_remaining, payments_applied, remaining_balance FROM agreements LIMIT 0').first(); wexColsReady = true; return true; }
+  catch (e) { if (/no such column/i.test(String(e?.message || e))) return false; throw e; }
+}
+function plainText(v, field, max) {
+  if (typeof v !== 'string' && typeof v !== 'number') throw fail(field + ' must be text');
+  const t = String(v).replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6])>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (t.length > max) throw fail(field + ' must be ' + max + ' characters or fewer');
+  return t || undefined;
+}
+function wholeNumber(v, field) {
+  if (!['number', 'string'].includes(typeof v) || !/^[0-9]+$/.test(String(v).trim()) || +v > 1000) throw fail(field + ' must be a whole number from 0 to 1000');
+  return +v;
+}
+function moneyAmount(v, field) {
+  const x = typeof v === 'string' ? v.replace(/[$,\s]/g, '') : v;
+  if (!['number', 'string'].includes(typeof v) || x === '' || !Number.isFinite(+x) || +x < 0) throw fail(field + ' must be a non-negative amount');
+  return Math.round(+x * 100) / 100;
+}
+const firstPresent = (p, keys) => { for (const k of keys) if (present(p[k])) return [k, p[k]]; return null; };
+/** v40.31.0 WEX plan details: plan_notes, contract_terms, visit_count, visits_remaining, payments_applied, remaining_balance. */
+export function planWexDetails(p) {
+  const d = {};
+  let hit = firstPresent(p, ['plan_notes', 'notes', 'description']);
+  if (hit) { const t = plainText(hit[1], hit[0], 8000); if (t) d.plan_notes = t; }
+  hit = firstPresent(p, ['contract_terms']);
+  if (hit) { const t = plainText(hit[1], hit[0], 20000); if (t) d.contract_terms = t; }
+  hit = firstPresent(p, ['visit_count', 'visits_included']);
+  if (hit) d.visit_count = wholeNumber(hit[1], hit[0]);
+  hit = firstPresent(p, ['visits_remaining', 'remaining_visits']);
+  if (hit) d.visits_remaining = wholeNumber(hit[1], hit[0]);
+  hit = firstPresent(p, ['payments_applied']);
+  if (hit) d.payments_applied = moneyAmount(hit[1], hit[0]);
+  hit = firstPresent(p, ['remaining_balance', 'contract_balance']);
+  if (hit) d.remaining_balance = moneyAmount(hit[1], hit[0]);
+  return d;
+}
+export function hasPlanWexInput(p) {
+  return ['plan_notes','notes','description','contract_terms','visit_count','visits_included','visits_remaining','remaining_visits','payments_applied','remaining_balance','contract_balance'].some(k => present(p?.[k]));
 }

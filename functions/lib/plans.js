@@ -1,5 +1,5 @@
 import { planStatus, isCurrentPlan, currentPlanSql, resolvePlanSql, hasPlanEndDate, isInactivePlan } from './plan-status.js';
-import { normalizeWindows, readWindows, legacyWindows, nextPlanWindow, lastCompletedVisits, windowForJob, planDetails, hasDetailInput, requirePlanWindows } from './plan-windows.js';
+import { normalizeWindows, readWindows, legacyWindows, nextPlanWindow, lastCompletedVisits, windowForJob, planDetails, hasDetailInput, requirePlanWindows, planWexDetails, hasPlanWexInput, hasPlanWexColumns } from './plan-windows.js';
 // v40.3 Maintenance plans (PPP): two visits a year in customer-picked summer and winter windows.
 // Office (admin) enrolls from the plan page or the customer profile. Office-only upcoming list + alert.
 import { must, err, audit, one, all, actorLabel } from './core.js';
@@ -79,10 +79,28 @@ export async function updatePlan(env, actor, a, ctx) {
   mustOffice(actor);
   const g = await one(env, 'SELECT * FROM agreements WHERE id=?', +a.id);
   if (!g) throw err('Plan not found', 404);
+  // v40.31.0: office edits of the WEX plan details. An empty value clears that field.
+  const wexEdit = {};
+  if (a.wex_details && typeof a.wex_details === 'object') {
+    if (!(await hasPlanWexColumns(env))) throw err('Plan details need database migration 0050_wex_checklist_plan_gaps.sql', 409);
+    for (const k of ['plan_notes', 'contract_terms', 'visit_count', 'visits_remaining', 'payments_applied', 'remaining_balance', 'billing_terms']) {
+      if (!(k in a.wex_details)) continue;
+      const v = a.wex_details[k];
+      if (v === null || v === '') { wexEdit[k] = null; continue; }
+      try { Object.assign(wexEdit, k === 'billing_terms' ? { billing_terms: planDetails({ billing_terms: String(v) }).billing_terms ?? null } : planWexDetails({ [k]: v })); }
+      catch (e) { throw err(e.message, 400); }
+    }
+  }
+  if (Object.keys(wexEdit).length && !hasDetailInput(a) && a.active === undefined && a.summer_window === undefined && a.winter_window === undefined) {
+    const keys = Object.keys(wexEdit);
+    await env.DB.prepare('UPDATE agreements SET ' + keys.map(k => k + '=?').join(', ') + ' WHERE id=?').bind(...keys.map(k => wexEdit[k]), g.id).run();
+    await audit(env, actor, ctx, 'plan.update', 'agreement', g.id, wexEdit);
+    return one(env, 'SELECT * FROM agreements WHERE id=?', g.id);
+  }
   if (hasDetailInput(a)) {
     await requirePlanWindows(env);
     if (a.active !== undefined && typeof a.active !== 'boolean') throw err('active must be true or false');
-    const details = planDetails(a, g);
+    const details = { ...planDetails(a, g), ...wexEdit };
     if (a.active === false && details.active === 1) throw err('status conflicts with active: false');
     const changes = { ...details };
     if (a.active === false) changes.active = 0;

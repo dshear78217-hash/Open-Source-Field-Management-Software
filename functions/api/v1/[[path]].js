@@ -22,7 +22,7 @@ export async function onRequest({ request, env }) {
     const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await request.json().catch(() => ({})) : {};
     const ctx = { via: actor.type === 'agent' ? 'rest' : 'ui', ip: request.headers.get('cf-connecting-ip') || null, user_agent: request.headers.get('user-agent') || null };
     const run = () => m.route[2](env, actor, m.params, body, ctx, url.searchParams);
-    const result = request.method === 'GET' ? await run() : await idempotent(env, actor, request.headers.get('Idempotency-Key'), run);
+    const result = request.method === 'GET' ? await run() : await idempotent(env, actor, request.headers.get('Idempotency-Key'), run, JSON.stringify({method:request.method,path,body}));
     if (result?.__replayed) return json(result.body, result.status, { 'idempotent-replayed': 'true' });
     if (result?.__raw) { const r = result.__raw; return new Response(r.body, { headers: { 'content-type': r.contentType, 'content-disposition': `attachment; filename="${r.filename}"`, 'cache-control': 'no-store', ...(r.headers || {}) } }); }
     if (result?.__http_status && result && typeof result === 'object') { const { __http_status, ...body } = result; return json(body, __http_status); }

@@ -31,7 +31,7 @@ export async function jobFacetCounts(env, actor, a, deps) {
   const billed = new Set();
   if (completed.length) {
     const wf = await getSettings(env).catch(() => ({}));
-    const docs = await allIn(all, env, completed, (ph, chunk) => [`SELECT d.job_id, d.status, d.pay_method, d.tax_rate, d.discount_type, d.discount_value, ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
+    const docs = await allIn(all, env, completed, (ph, chunk) => [`SELECT d.job_id, d.status, d.pay_method, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value, ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
       FROM documents d WHERE d.kind='invoice' AND d.status != 'void' AND d.job_id IN (${ph})`, ...chunk]);
     for (const d of docs) if (totalsFromCents(d, d, wf.card_surcharge_pct, 0).total > 0) billed.add(d.job_id);
   }

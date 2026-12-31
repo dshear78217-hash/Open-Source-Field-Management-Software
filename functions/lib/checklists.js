@@ -143,9 +143,11 @@ export async function instanceFull(env, jc) {
   const legacyState = {}; act.forEach((i, idx) => { if (i.answered) legacyState[idx] = true; });
   const siblings = await all(env, 'SELECT id FROM job_checklists WHERE job_id=? AND checklist_id=? ORDER BY id', jc.job_id, jc.checklist_id);
   const instanceNumber = siblings.findIndex(r => +r.id === +jc.id) + 1;
-  const displayName = siblings.length > 1 ? tpl?.name + ' (' + instanceNumber + ' of ' + siblings.length + ')' : tpl?.name;
+  // v40.31.0: copies of one template on a job are labeled #1, #2, ...
+  const displayName = siblings.length > 1 ? tpl?.name + ' #' + instanceNumber : tpl?.name;
   return { id: jc.id, wex_id: jc.wex_id || null, checklist_id: jc.checklist_id, name: tpl?.name, display_name: displayName, instance_number: instanceNumber, instance_count: siblings.length, description: tpl?.description || null, job_id: jc.job_id, document_id: jc.document_id || null,
-    comment: jc.comment || null, document_ids: [...new Set([jc.document_id, ...(await all(env, 'SELECT document_id FROM job_checklist_docs WHERE job_checklist_id=?', jc.id)).map(x => x.document_id)].filter(Boolean))], status: jc.status || 'open', completed_by: jc.completed_by || null, completed_at: jc.completed_at || null, created_at: jc.created_at || null,
+    imported_status: jc.imported_status || null,
+    comment: jc.comment || null, document_ids: [...new Set([jc.document_id, ...(await all(env, 'SELECT document_id FROM job_checklist_docs WHERE job_checklist_id=?', jc.id)).map(x => x.document_id)].filter(Boolean))], status: jc.imported_status === 'complete' ? 'complete' : (jc.status || 'open'), completed_by: jc.completed_by || null, completed_at: jc.completed_at || null, created_at: jc.created_at || null,
     items: out, labels: act.map(i => i.label), state: legacyState,
     done: act.filter(i => i.answered && !i.skipped).length, skipped: act.filter(i => i.skipped).length, total: act.length, required_open: act.filter(i => i.required && !i.answered).length };
 }
@@ -173,11 +175,21 @@ async function jobAccess(env, actor, job_id, scope = 'read') {
   return j;
 }
 
-export async function attachTemplate(env, jobId, checklistId, { document_id = null, by = null, wex_id = null, byInstance = false, instanceId = null } = {}) {
+export async function attachTemplate(env, jobId, checklistId, { document_id = null, by = null, wex_id = null, byInstance = false, instanceId = null, anotherCopy = false } = {}) {
   const ex = byInstance
     ? (instanceId != null ? await one(env, 'SELECT * FROM job_checklists WHERE id=? AND job_id=? AND checklist_id=?', instanceId, jobId, checklistId) : null)
     : await one(env, 'SELECT * FROM job_checklists WHERE job_id=? AND checklist_id=? ORDER BY id', jobId, checklistId);
   if (byInstance && instanceId != null && !ex) throw err('That checklist is not on this job', 404);
+  // v40.31.0: "Add another copy" always creates a new instance. Copies added by hand get their own
+  // FSM-COPY-... identifier so the one-untagged-copy rule (unique index job_checklists_untagged) still holds.
+  if (anotherCopy && !byInstance) {
+    const n = (await one(env, 'SELECT count(*) n FROM job_checklists WHERE job_id=? AND checklist_id=?', jobId, checklistId)).n;
+    if (n > 0) {
+      const copyId = 'FSM-COPY-' + crypto.randomUUID();
+      const r = await env.DB.prepare('INSERT INTO job_checklists (job_id,checklist_id,document_id,wex_id,created_at,created_by) VALUES (?,?,?,?,?,?) RETURNING id').bind(jobId, checklistId, document_id, copyId, nowIso(), by).first();
+      return { id: r.id, created: true, copy: true };
+    }
+  }
   if (ex) {
     const set = [], b = [];
     if (document_id && !ex.document_id) { set.push('document_id=?'); b.push(document_id); }
@@ -268,8 +280,9 @@ export async function attachChecklist(env, actor, a, ctx) {
   if (!c) throw err('Checklist not found', 404);
   let doc = null;
   if (a.document_id) { doc = await one(env, 'SELECT id,job_id FROM documents WHERE id=?', a.document_id); if (!doc || doc.job_id !== j.id) throw err('That document is not on this job', 409); }
-  const r = await attachTemplate(env, j.id, c.id, { document_id: doc?.id || null, by: actorLabel(actor) });
-  await audit(env, actor, ctx, 'checklist.attach', 'job', j.id, { number: j.job_number, checklist_id: c.id, name: c.name, document_id: doc?.id || null, already: !r.created });
+  const another = a.another_copy === true || a.another_copy === 'true' || a.another_copy === 1;
+  const r = await attachTemplate(env, j.id, c.id, { document_id: doc?.id || null, by: actorLabel(actor), anotherCopy: another });
+  await audit(env, actor, ctx, 'checklist.attach', 'job', j.id, { number: j.job_number, checklist_id: c.id, name: c.name, document_id: doc?.id || null, already: !r.created, another_copy: !!r.copy, job_checklist_id: r.id });
   return jobChecklists(env, j.id);
 }
 
@@ -323,7 +336,9 @@ export async function refreshStatus(env, jobChecklistId, by) {
   const inst = await instanceFull(env, jc);
   const act = inst.items.filter(i => i.active);
   const need = act.some(i => i.required) ? act.filter(i => i.required) : act;
-  const complete = need.length > 0 && need.every(i => i.answered);
+  // v40.31.0: an imported checklist that WEX marked complete is complete, even when the FSM template
+  // has extra items WEX never answered. Checklists filled out in FSM keep the item rule.
+  const complete = jc.imported_status === 'complete' || (need.length > 0 && need.every(i => i.answered));
   const st = complete ? 'complete' : 'open';
   if (st !== jc.status) {
     await env.DB.prepare('UPDATE job_checklists SET status=?, completed_by=?, completed_at=? WHERE id=?').bind(st, complete ? (jc.completed_by || by) : jc.completed_by, complete ? nowIso() : null, jc.id).run();

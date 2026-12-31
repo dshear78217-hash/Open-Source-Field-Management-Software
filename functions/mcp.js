@@ -221,7 +221,7 @@ async function handle(msg, env, actor) {
       try {
         if (!canUse(actor, tool)) throw C.err(`This API key lacks the "${tool.scope}" scope`, 403);
         const run = () => tool.run(env, actor, args, { via: 'mcp' });
-        let result = tool.write ? await idempotent(env, actor, args.idempotency_key, run) : await run();
+        let result = tool.write ? await idempotent(env, actor, args.idempotency_key, run, JSON.stringify({tool:tool.name,args})) : await run();
         if (result?.__replayed) result = { ...result.body, _idempotent_replay: true };
         return ok({ content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: Array.isArray(result) ? { items: result } : result, isError: false });
       } catch (e) {

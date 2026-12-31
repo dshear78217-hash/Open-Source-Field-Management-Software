@@ -1,5 +1,5 @@
 import * as WXN from './wex-notes.js';
-import { planDetails, hasDetailInput, requirePlanWindows, readWindows, nextPlanWindow, lastCompletedVisits, PLAN_DETAIL_COLUMNS } from './plan-windows.js';
+import { planDetails, hasDetailInput, requirePlanWindows, readWindows, nextPlanWindow, lastCompletedVisits, PLAN_DETAIL_COLUMNS, planWexDetails, hasPlanWexInput, hasPlanWexColumns, PLAN_WEX_COLUMNS } from './plan-windows.js';
 import { allIn as planAllIn } from './sql-in.js';
 import { planStatus, isCurrentPlan, currentPlanSql, resolvePlanSql, hasPlanEndDate, isInactivePlan } from './plan-status.js';
 import { splitUpdateOnly, isPaymentOnlyInvoice, updateExistingPayments, paymentColumns, previousReferences } from './import-payment-updates.js';
@@ -45,13 +45,16 @@ export const WEX_TYPE = {
   'system switchover': { type: 'maintenance', label: 'SYSTEM SWITCHOVER' }, switchover: { type: 'maintenance', label: 'SYSTEM SWITCHOVER' },
   'service call extensive': { type: 'repair', label: 'SERVICE CALL EXTENSIVE' }, inspection: { type: 'maintenance', label: 'INSPECTION' },
   'measure duct': { type: 'repair', label: 'MEASURE DUCT' }, 'duct measure': { type: 'repair', label: 'MEASURE DUCT' },
-  'disconnect/reconnect': { type: 'install', label: 'DISCONNECT/RECONNECT' }, 'portable delivery': { type: 'repair', label: 'PORTABLE DELIVERY' }
+  'disconnect/reconnect': { type: 'install', label: 'DISCONNECT/RECONNECT' }, 'portable delivery': { type: 'repair', label: 'PORTABLE DELIVERY' },
+  // v40.30.2: WEX job types kept as their own labels (previously stored as SERVICE CALL).
+  cancelled: { type: 'repair', label: 'CANCELLED' }, canceled: { type: 'repair', label: 'CANCELLED' }, 'no charge': { type: 'repair', label: 'NO CHARGE' },
+  'low priority': { type: 'repair', label: 'LOW PRIORITY' }, 'portable pickup': { type: 'repair', label: 'PORTABLE PICKUP' }, 'portable pick up': { type: 'repair', label: 'PORTABLE PICKUP' }
 };
 
 const norm = s => String(s || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
 export function mapWexStatus(s) { return WEX_STATUS[norm(s)] || null; }
 export function mapWexType(s) { return WEX_TYPE[norm(s)] || null; }
-const NATIVE_WEX_LABELS = new Set(['OVERTIME CALL', 'CALLBACK', 'MEASURE DUCT']);
+const NATIVE_WEX_LABELS = new Set(['OVERTIME CALL', 'CALLBACK', 'MEASURE DUCT', 'CANCELLED', 'NO CHARGE', 'LOW PRIORITY', 'PORTABLE PICKUP']);
 
 const iactor = { type: 'wex-import', name: 'wex-import', auth: 'wex-import' };
 const ictx = { via: 'import', source: 'wex-import' };
@@ -784,7 +787,35 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
     if (!lid && !(dry && (lwid || cwid))) { errors.push({ record: 'equipment', wex_id, error: lwid ? `location_wex_id ${lwid} did not match a location` : 'location_wex_id (or a customer with exactly one location) is required' }); continue; }
     if (lid && !isNewId(lid) && !cid) cid = (await one(env, 'SELECT customer_id FROM locations WHERE id=?', lid))?.customer_id || null;
     const serial = str(e.serial ?? e.serial_number);
-    if (!existing && serial && lid && !isNewId(lid)) existing = await one(env, 'SELECT * FROM equipment WHERE location_id=? AND lower(serial)=? AND wex_id IS NULL', lid, lc(serial));
+    if (!existing && serial && lid && !isNewId(lid)) {
+      // v40.30.4: the same serial identifies the same unit only if the models match or either model is blank.
+      const incomingModel = lc(str(e.model ?? e.model_number) || '');
+      const candidates = await all(env, 'SELECT * FROM equipment WHERE location_id=? AND lower(serial)=? AND wex_id IS NULL ORDER BY id', lid, lc(serial));
+      existing = candidates.find(c => lc(c.model) === incomingModel && incomingModel !== '')
+        || candidates.find(c => !lc(c.model) || !incomingModel) || null;
+    }
+    // v40.30.2: equipment belongs to the location, not the job. A unit re-sent under a different (e.g. per-job) wex_id
+    // matches the active unit already on that location by serial, else by model (+ label when the model is blank).
+    // A wex_id that belongs to a merged (inactive) duplicate resolves to the kept active unit on the same location.
+    const eqModel = str(e.model ?? e.model_number), eqLabel = str(e.label ?? e.name ?? e.nickname ?? (e.type_or_name !== undefined ? e.type_or_name : undefined));
+    const sameUnitOnLocation = async (loc, ref) => {
+      const ser = lc(serial || ref?.serial || ''), mod = lc(eqModel || ref?.model || ''), lab = lc(eqLabel || ref?.label || '');
+      if (ser) {
+        // v40.30.4: different models with the same serial (e.g. an indoor and an outdoor unit) are separate units.
+        const candidates = await all(env, 'SELECT * FROM equipment WHERE location_id=? AND active=1 AND lower(trim(serial))=? ORDER BY id', loc, ser);
+        const hit = candidates.find(c => mod && lc(c.model) === mod)
+          || candidates.find(c => !mod || !lc(c.model)) || null;
+        if (hit) return hit;
+      }
+      if (mod) return one(env, `SELECT * FROM equipment WHERE location_id=? AND active=1 AND lower(trim(model))=? AND (?='' OR serial IS NULL OR trim(serial)='' OR lower(trim(serial))=?) ORDER BY id LIMIT 1`, loc, mod, ser, ser);
+      if (lab) return one(env, `SELECT * FROM equipment WHERE location_id=? AND active=1 AND lower(trim(label))=? AND (model IS NULL OR trim(model)='') AND (serial IS NULL OR trim(serial)='') ORDER BY id LIMIT 1`, loc, lab);
+      return null;
+    };
+    if (existing && Number(existing.active) === 0 && existing.location_id) {
+      const keeper = await sameUnitOnLocation(existing.location_id, existing);
+      if (keeper && keeper.id !== existing.id) existing = keeper;
+    }
+    if (!existing && lid && !isNewId(lid)) existing = await sameUnitOnLocation(lid, null);
     const rawType = str(e.type ?? e.equipment_type ?? e.unit_type ?? e.category ?? e.type_or_name);
     const etype = rawType ? normEquipType(rawType) : undefined;
     const ndate = (v, f) => { const x = v === undefined ? undefined : normDate(v); if (v !== undefined && v !== null && v !== '' && !x) { warnings.push({ record: 'equipment', wex_id, warning: `${f} "${String(v).slice(0, 30)}" is not a valid date; ignored` }); return undefined; } return x || undefined; };
@@ -928,9 +959,14 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
         warnings.push({ record: 'plan', wex_id: wid || null, field: 'plan_name', warning: 'no matching plan template; the name was kept as sent and standard plan defaults apply' });
       }
       let details = {};
+      // v40.31.0: WEX plan notes, contract terms, visit counts and balances.
+      if (hasPlanWexInput(p)) {
+        if (!(await hasPlanWexColumns(env))) throw err('plan_notes, contract_terms, visit_count, visits_remaining, payments_applied and remaining_balance need database migration 0050_wex_checklist_plan_gaps.sql');
+        Object.assign(details, planWexDetails(p));
+      }
       if (hasDetailInput(p)) {
         await requirePlanWindows(env);
-        details = planDetails(p, existing);
+        Object.assign(details, planDetails(p, existing));
         // Template defaults must not replace an existing plan's billing terms.
         if (!sent('billing_terms') && !sent('billing_frequency') && existing?.billing_terms) delete details.billing_terms;
         if (details.windows && visitsPerYear === undefined) visitsPerYear = JSON.parse(details.windows).length;
@@ -1017,7 +1053,7 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
       track('plans', 'plan', wid || null, existing, changes, { customer_wex_id: cwid || null, plan_name: name });
       if (existing) {
         if (changes.length && !dry) {
-          await writeUpdate('agreements', existing.id, changes, ['plan_name','price','start_date','end_date','visits_per_year','active','location_id','wex_id','summer_window','winter_window','next_visit_due',...PLAN_DETAIL_COLUMNS]);
+          await writeUpdate('agreements', existing.id, changes, ['plan_name','price','start_date','end_date','visits_per_year','active','location_id','wex_id','summer_window','winter_window','next_visit_due',...PLAN_DETAIL_COLUMNS,...PLAN_WEX_COLUMNS]);
           await audit(env, iactor, ictx, 'plan.update', 'agreement', existing.id, { wex_id: wid || null, changes: safe(changes) });
         }
         Object.assign(existing, createdRow(changes));
@@ -1494,7 +1530,7 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
     const nd = (v, field) => { const x = normDay(v); if (x === null) { warnings.push({ record: kind, wex_id, warning: `${field} "${String(v).slice(0, 30)}" is not a valid date; ignored` }); return undefined; } return x; };
     const docDesired = {
       wex_number: wexNumber, wex_subtotal: numOrU(d.subtotal), wex_tax: numOrU(d.tax), wex_total: wexTotal, wex_balance: wexBal,
-      notes: typeof d.notes === 'string' ? mergeText(existing?.notes, d.notes) : undefined, pay_method: ['check', 'cash', 'card', 'plan'].includes(lc(d.pay_method)) ? lc(d.pay_method) : undefined,
+      notes: typeof d.notes === 'string' ? mergeText(existing?.notes, WXN.cleanImportedDocumentNotes(d.notes)) : undefined, pay_method: ['check', 'cash', 'card', 'plan'].includes(lc(d.pay_method)) ? lc(d.pay_method) : undefined,
       discount_type: ['percent', 'amount'].includes(lc(d.discount_type)) ? lc(d.discount_type) : undefined, discount_value: numOrU(d.discount_value),
       job_id: jid && !isNewId(jid) ? jid : undefined,
       issue_date: nd(d.issue_date ?? d.issued_at ?? d.invoice_date ?? d.date, 'issue_date'), payment_terms: str(d.payment_terms ?? d.terms), due_date: nd(d.due_date ?? d.due, 'due_date')
@@ -1726,7 +1762,9 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
     c.completed_by = str(c.completed_by)?.replace(/\s*\(selected in completed by\)\s*$/i, '');
     const dwx = str(c.invoice_wex_id ?? c.document_wex_id);
     const dwxList = (Array.isArray(c.invoice_wex_ids) ? c.invoice_wex_ids : []).map(str).filter(Boolean);
-    const stIn = lc(c.status), complIn = stIn === 'complete' || stIn === 'completed' || stIn === 'done';
+    const stIn = lc(c.status ?? c.wex_status), complIn = stIn === 'complete' || stIn === 'completed' || stIn === 'done';
+    // v40.31.0: remember the WEX completion status of this imported checklist instance.
+    const importedStatus = complIn ? 'complete' : (['incomplete', 'open', 'not complete', 'in progress'].includes(stIn) ? 'incomplete' : null);
     let docRow = dwx ? await findByWex(env, 'documents', dwx) : null;
     const jid = jwx ? (jobMap[jwx] || (await findByWex(env, 'jobs', jwx))?.id) : (c.__existingJobId ?? docRow?.job_id ?? null);
     if (!jid) { errors.push({ record: 'checklist', wex_id, error: 'job_wex_id (or an invoice_wex_id on a job) did not match a job' }); continue; }
@@ -1798,6 +1836,7 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
     }
     counts.checklist_results.created += rNew; counts.checklist_results.updated += rUpd; counts.checklist_results.unchanged += rSame;
     if (rNew + rUpd) instChg.push({ field: 'answers', from: null, to: `${rNew} new, ${rUpd} changed` });
+    if (importedStatus && (inst?.imported_status ?? null) !== importedStatus) instChg.push({ field: 'imported_status', from: inst?.imported_status ?? null, to: importedStatus });
     track('checklists', 'checklist', wex_id || `${jwx}:${tn || tw}`, inst, instChg, { job_wex_id: jwx || null, template: tn || tw || null });
     const cachedChecklist = await ckMatcher.remember(c, inst, jid, tpl.id, wex_id);
     if (dry) continue;
@@ -1819,6 +1858,7 @@ export async function importWex(env, actor, payload = {}, ctx = {}) {
     const sets = [], sb = [];
     if (typeof c.comment === 'string' && c.comment.trim()) { sets.push('comment=?'); sb.push(c.comment.trim().slice(0, 4000)); }
     if (str(c.completed_by)) { sets.push('completed_by=?'); sb.push(`${str(c.completed_by)}`); }
+    if (importedStatus && jc.imported_status !== importedStatus) { sets.push('imported_status=?'); sb.push(importedStatus); jc.imported_status = importedStatus; }
     if (sets.length) await env.DB.prepare(`UPDATE job_checklists SET ${sets.join(',')} WHERE id=?`).bind(...sb, jc.id).run();
     for (const dw of dwxList) { const dd = (await findByWex(env, 'documents', dw)) || (await one(env, 'SELECT id,job_id FROM documents WHERE wex_number=?', dw)); if (dd && dd.job_id === jid) await env.DB.prepare('INSERT OR IGNORE INTO job_checklist_docs (job_checklist_id,document_id) VALUES (?,?)').bind(jc.id, dd.id).run(); else warnings.push({ record: 'checklist', wex_id, warning: `invoice ${dw} is not on this job here; the checklist stays on the job only` }); }
     const refreshBy = str(c.completed_by) ? `${str(c.completed_by)} (WEX import)` : 'wex-import';

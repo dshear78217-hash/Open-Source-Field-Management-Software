@@ -1,13 +1,16 @@
 // Simulates D1's 100 bound-parameter cap and checks id-list queries stay under it.
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, readdirSync, readFileSync } from 'node:fs';
 import { chunkIds, allIn, IN_CHUNK } from '../functions/lib/sql-in.js';
 
-const SRC = process.argv[2] || '/tmp/fsm-live-seed-profile.db';
-const COPY = '/tmp/fsm-sql-in-limit-test.db';
-copyFileSync(SRC, COPY);
-const db = new DatabaseSync(COPY);
+const SRC = process.argv[2];
+const db = new DatabaseSync(':memory:');
+if(SRC) {
+  throw new Error('This test now builds its own migration fixture; run without a database path.');
+}
+for(const f of readdirSync(new URL('../migrations/',import.meta.url)).filter(f=>f.endsWith('.sql')).sort())db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+db.exec(readFileSync(new URL('../seed/demo.sql',import.meta.url),'utf8'));
 db.exec('PRAGMA foreign_keys=OFF');
 
 const D1_MAX_BINDS = 100;

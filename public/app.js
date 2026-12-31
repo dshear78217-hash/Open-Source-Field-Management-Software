@@ -1,6 +1,19 @@
+import { operationsUI } from './operations-ui.js?v=40.33.0';
 import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.30.1';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.33.0';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
+const UI_LAYOUT_KEY = 'fsm-ui-layout';
+const SCHED_COLW_KEY = 'fsm-sched-colw';
+function userLayoutPref() { const v = localStorage[UI_LAYOUT_KEY]; return v === 'classic' || v === 'new' ? v : ''; }
+function companyLayout() { return ME?.ui_layout === 'classic' ? 'classic' : 'new'; }
+function activeLayout() { return userLayoutPref() || companyLayout(); }
+const isNewLayout = () => activeLayout() === 'new';
+function applyLayout() {
+  const mode = activeLayout();
+  document.documentElement.dataset.layout = mode;
+  document.body.classList.toggle('layout-new', mode === 'new');
+}
+function savedColWidth() { const n = +localStorage[SCHED_COLW_KEY]; return n >= 130 && n <= 280 ? n : 0; }
 const QUEUE_SORT_KEY = 'fsm-sort-queue-v2';
 const QUEUE_SORTS = ['work_desc', 'work_asc', 'priority'];
 const BASE = location.pathname.startsWith('/customfsm') ? '/customfsm' : location.pathname.startsWith('/fsm') ? '/fsm' : '';
@@ -14,12 +27,15 @@ const TYPE_CATALOG_UI = [
   ['maintenance', 'Maintenance', 'MAINTENANCE'], ['install', 'Install', 'INSTALL'], ['proposal', 'Estimate / proposal', 'PROPOSAL'], ['warranty', 'Warranty', 'WARRANTY'],
   ['followup', 'Follow-up / recheck', 'FOLLOW UP'], ['oncall', 'On call', 'ON CALL'], ['checkup', 'System checkup', 'SYSTEM CHECKUP'],
   ['switchover', 'System switchover', 'SYSTEM SWITCHOVER'], ['callback', 'Callback', 'CALLBACK'], ['swamp', 'Swamp cooler', 'SWAMP COOLER'], ['water', 'Water heater', 'WATER HEATER'],
-  ['return_with_part', 'Return with part', 'RETURN WITH PART'], ['measure_duct', 'Measure duct', 'MEASURE DUCT']
+  ['return_with_part', 'Return with part', 'RETURN WITH PART'], ['measure_duct', 'Measure duct', 'MEASURE DUCT'],
+  // v40.30.2: WEX job types kept as labels. Filter-only entries (job type filter); not offered as visit types.
+  ['cancelled', 'Cancelled', 'CANCELLED'], ['no_charge', 'No charge', 'NO CHARGE'], ['low_priority', 'Low priority', 'LOW PRIORITY'], ['portable_pickup', 'Portable pickup', 'PORTABLE PICKUP']
 ];
 const JOB_TYPES_UI = TYPE_CATALOG_UI.filter(t => t[0] !== 'return_with_part'); // back-compat alias (includes Callback for display)
 // Callback is a visit type and (v40.22) a job type. On call is a schedule indicator (Settings → On-call schedule), not a job or visit type.
-const JOB_CREATE_UI = TYPE_CATALOG_UI.filter(t => t[0] !== 'oncall');
-const VISIT_TYPES_UI = TYPE_CATALOG_UI.filter(t => t[0] !== 'oncall');
+const WEX_LABEL_ONLY_UI = ['cancelled', 'no_charge', 'low_priority', 'portable_pickup'];
+const JOB_CREATE_UI = TYPE_CATALOG_UI.filter(t => t[0] !== 'oncall' && !WEX_LABEL_ONLY_UI.includes(t[0]));
+const VISIT_TYPES_UI = TYPE_CATALOG_UI.filter(t => t[0] !== 'oncall' && !WEX_LABEL_ONLY_UI.includes(t[0]));
 function jobTypeKey(j) {
   const lab = String(j?.label || '').toUpperCase(), typ = String(j?.type || '').toLowerCase();
   if (/\bON CALL\b/.test(lab)) return 'oncall';
@@ -36,6 +52,10 @@ function jobTypeKey(j) {
   if (typ === 'swamp_cooler' || lab.includes('SWAMP')) return 'swamp';
   if (typ === 'water_heater' || lab.includes('WATER HEATER')) return 'water';
   if (lab.includes('MEASURE') && lab.includes('DUCT')) return 'measure_duct';
+  if (lab === 'CANCELLED' || lab === 'CANCELED') return 'cancelled';
+  if (lab === 'NO CHARGE') return 'no_charge';
+  if (lab === 'LOW PRIORITY') return 'low_priority';
+  if (lab === 'PORTABLE PICKUP' || lab === 'PORTABLE PICK UP') return 'portable_pickup';
   if (typ === 'maintenance' || lab.includes('MAINTENANCE')) return 'maintenance';
   return 'service';
 }
@@ -100,6 +120,14 @@ function typeFromJobLabel(label) {
 /** v34: Unit# is a separate field. Show it after the street: "1234 E Main St, Unit 2202" (a bare value like "4B" becomes "Unit# 4B"). */
 const unitTxt = u => { const s = String(u ?? '').trim(); return s ? (/^#/.test(s) ? `Unit ${s}` : (/^(apt|apartment|unit|ste|suite|bldg|building|spc|space)\b/i.test(s) ? s : `Unit# ${s}`)) : ''; };
 const withUnit = (street, unit) => [String(street ?? '').trim(), unitTxt(unit)].filter(Boolean).join(', ');
+function compactJobAddress(j) {
+  const address=String(j.address||'').trim();
+  const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const unit=unitTxt(j.unit), parts=address.split(',').map(x=>x.trim()).filter(Boolean).filter((p,i,a)=>a.findIndex(q=>norm(q)===norm(p))===i);
+  if(unit&&!parts.some(p=>norm(p).endsWith(norm(unit))))parts.push(unit);
+  if(j.city&&!parts.some(p=>norm(p).includes(norm(j.city))))parts.push(j.city);
+  return parts.join(', ');
+}
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => '$' + (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Live invoice totals in the browser (same rounding as functions/lib/invoice-math.js). Server totals still win after save. */
@@ -198,9 +226,9 @@ function prefetchSched(d) {
 const formData = f => Object.fromEntries([...new FormData(f)].filter(([, v]) => v !== ''));
 
 let ME = null;
-const ADMIN_NAV = [['#/', 'Schedule'], ['#/jobs', 'Jobs'], ['#/customers', 'Customers'], ['#/documents', 'Invoices'], ['#/proposals', 'Proposals'], ['#/money', 'Money'], ['#/flags', 'Flags'], ['#/map', 'Map'], ['#/settings', 'Settings']];
+const ADMIN_NAV = [['#/', 'Schedule'], ['#/jobs', 'Jobs'], ['#/customers', 'Customers'], ['#/documents', 'Invoices'], ['#/proposals', 'Proposals'], ['#/money', 'Money'], ['#/flags', 'Flags'], ['#/map', 'Map'], ['#/smart-dispatch', 'Dispatch'], ['#/inventory', 'Inventory'], ['#/settings', 'Settings']];
 const SETTINGS_PAGES = ['#/settings', '#/time', '#/pricebook', '#/checklists', '#/automation', '#/agents', '#/webhooks', '#/quickbooks', '#/payments', '#/email', '#/chat', '#/agreements', '#/users', '#/trucks', '#/activity', '#/colors', '#/callbacks', '#/tech-order', '#/on-call'];
-const TECH_NAV = [['#/tech', 'My day'], ['#/chat', 'Chat']];
+const TECH_NAV = [['#/tech', 'My day'], ['#/schedule', 'Schedule'], ['#/jobs', 'Jobs'], ['#/inventory', 'My stock'], ['#/chat', 'Chat']];
 
 const PHONE_MQ = '(max-width: 700px)';
 const isPhone = () => window.matchMedia(PHONE_MQ).matches;
@@ -293,7 +321,7 @@ function phoneActionGrid(j, opts = {}) {
     <div class="pacts">
       <button type="button" class="pact pact-inv" data-inv="${j.id}" data-visit="${j.visit_id || ''}">${ico('invoice', 28)}<span>${invLabel}</span></button>
       ${maps ? `<a class="pact" target="_blank" rel="noopener" href="${esc(maps)}">${ico('navigate')}<span>Navigate</span></a>` : `<button type="button" class="pact" disabled>${ico('navigate')}<span>Navigate</span></button>`}
-      <button type="button" class="pact pact-contacts" data-cp-job="${j.id}" aria-haspopup="dialog">${ico('call')}<span>Contacts</span></button>
+      <button type="button" class="pact pact-contacts" data-cp-job="${j.id}" aria-haspopup="dialog">${ico('call')}<span>Access / call</span></button>
       <a class="pact" href="#/jobs/${j.id}/notes">${ico('notes')}<span>Notes</span></a>
       <a class="pact" href="#/jobs/${j.id}/equipment">${ico('equipment')}<span>Equipment</span></a>
       <button type="button" class="pact" data-hist="${j.id}">${ico('history')}<span>History</span></button>
@@ -331,6 +359,7 @@ async function boot() {
     return signInPage();
   }
   document.body.classList.toggle('tech', ME.role === 'tech');
+  applyLayout();
   applyTypeColors(ME.type_colors);
   buildTabbar();
   document.body.classList.add('ready');   // nav and tab bar stay hidden until we know the role (no flash of admin tabs for a tech)
@@ -350,7 +379,7 @@ async function boot() {
   $('#signout')?.addEventListener('click', signOut);
   roBanner();
   $('#devas')?.addEventListener('change', e => { localStorage.devUser = e.target.value; location.hash = e.target.value.includes('tech') ? '#/tech' : '#/'; location.reload(); });
-  const techOk = h => /#\/(tech|jobs|chat|customers|documents|schedule|queue|signin)(\/|$|\?)/.test(h) || /^(#\/?(\?.*)?)?$/.test(h || '#/');
+  const techOk = h => /#\/(tech|jobs|chat|customers|documents|schedule|queue|signin|inventory)(\/|$|\?)/.test(h) || /^(#\/?(\?.*)?)?$/.test(h || '#/');
   if (ME.role === 'tech' && !techOk(location.hash)) location.hash = '#/tech';
   const menuBtn = $('#menu-btn'), moreBtn = $('#more-btn'), backdrop = $('#nav-backdrop');
   let navDismiss = null;
@@ -407,7 +436,10 @@ function closeMenu() {
   if (backdrop) backdrop.hidden = true;
 }
 
+const OPS_UI = operationsUI({api,post,esc,setApp,toast,qs:()=>qs(),today:()=>today(),me:()=>ME,route:()=>route(),token:()=>ROUTE_GEN,base:BASE,
+  invalidate:()=>{SCHED_CACHE.clear();SCHED_EXTRAS=null;},setFlags:flags=>{ME.operations_modules=flags;route();}});
 const ROUTES = [
+  [/^#\/inventory\/used-list/, OPS_UI.usedListPage],[/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage], [/^#\/inventory(?:[/?]|$)/, OPS_UI.inventoryPage], [/^#\/smart-dispatch(?:[/?]|$)/, OPS_UI.dispatchPage], [/^#\/operations-modules(?:[/?]|$)/, OPS_UI.modulesPage], [/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage],
   [/^#\/?(\?.*)?$/, schedule], [/^#\/(schedule|dispatch)/, schedule], [/^#\/queue/, queuePage], [/^#\/jobs\/new/, newJob], [/^#\/jobs\/(\d+)\/([a-z-]+)/, jobDetail], [/^#\/jobs\/(\d+)/, jobDetail], [/^#\/jobs/, jobsPage], [/^#\/flags/, flagsPage], [/^#\/colors/, colorsPage], [/^#\/on-call/, onCallPage], [/^#\/callbacks/, callbacksPage], [/^#\/tech-order/, techOrderPage], [/^#\/email/, emailSettingsPage], [/^#\/settings/, settingsPage],
   [/^#\/customers\/new/, newCustomer], [/^#\/customers\/(\d+)\/all-notes/, customerNotesScreen], [/^#\/customers\/(\d+)/, customerDetail], [/^#\/customers/, customers],
   [/^#\/proposals/, proposals], [/^#\/documents\/(\d+)/, docView], [/^#\/documents/, documents], [/^#\/agreements/, agreements], [/^#\/map/, truckMap],
@@ -432,7 +464,7 @@ async function route() {
   const h = location.hash || '#/';
   // Stay on the board when only the date changes, so the page doesn't blank or look like Jobs while we fetch.
   if (!SCHED_HASH.test(h)) document.body.classList.remove('sched-view', 'sched-mine');
-  $('#nav').innerHTML = (ME.role === 'tech' ? TECH_NAV : ADMIN_NAV).map(([href, t]) => `<a href="${href}" class="${navOn(href, h) ? 'on' : ''}">${t}</a>`).join('');
+  $('#nav').innerHTML = (ME.role === 'tech' ? TECH_NAV : ADMIN_NAV).filter(([href])=>href==='#/inventory'?ME.operations_modules?.inventory!==false:href==='#/smart-dispatch'?ME.operations_modules?.dispatch!==false:true).map(([href, t]) => `<a href="${href}" class="${navOn(href, h) ? 'on' : ''}">${t}</a>`).join('');
   $('#nav')?.querySelectorAll('a').forEach(a => a.addEventListener('click', closeMenu));
   markTabs(h);
   for (const [re, fn] of ROUTES) {
@@ -511,8 +543,23 @@ const pppDetails = g => {
   if (g.contract_total != null) out.push('Contract total: ' + money(g.contract_total));
   if (g.billing_terms) out.push('Billing: ' + pppBilling(g.billing_terms));
   if (planState(g) === 'cancelled' && g.cancelled_at) out.push('Cancelled: ' + g.cancelled_at);
-  return out.length ? '<div class="small muted">' + esc(out.join(' · ')) + '</div>' : '';
+  if (g.visit_count != null) out.push('Visits: ' + g.visit_count);
+  if (g.visits_remaining != null) out.push('Visits remaining: ' + g.visits_remaining);
+  if (g.payments_applied != null) out.push('Payments applied: ' + money(g.payments_applied));
+  if (g.remaining_balance != null) out.push('Balance: ' + money(g.remaining_balance));
+  return (out.length ? '<div class="small muted">' + esc(out.join(' · ')) + '</div>' : '') +
+    (g.plan_notes ? '<details class="plan-notes"><summary class="small">Plan notes</summary><div class="small" style="white-space:pre-wrap">' + esc(g.plan_notes) + '</div></details>' : '') +
+    (g.contract_terms ? '<details class="plan-terms"><summary class="small">Contract terms</summary><div class="small" style="white-space:pre-wrap">' + esc(g.contract_terms) + '</div></details>' : '');
 };
+const pppWexForm = g => ME?.role !== 'admin' ? '' : `<details class="ppp-wex"><summary class="small">Edit plan details</summary><form class="ppp-wex-form" data-plan="${g.id}">
+  <div class="row"><label>Billing terms / frequency<select name="billing_terms"><option value="">—</option>${[['annual','Annual'],['one_time','One time'],['monthly','Monthly'],['quarterly','Quarterly'],['semiannual','Twice a year'],['per_visit','Per visit']].map(([v, l]) => `<option value="${v}" ${g.billing_terms === v ? 'selected' : ''}>${l}</option>`).join('')}${g.billing_terms && !['annual','one_time','monthly','quarterly','semiannual','per_visit'].includes(g.billing_terms) ? `<option selected>${esc(g.billing_terms)}</option>` : ''}</select></label>
+  <label>Visits on plan <input name="visit_count" type="number" min="0" step="1" value="${g.visit_count ?? ''}" style="width:70px"></label>
+  <label>Visits remaining <input name="visits_remaining" type="number" min="0" step="1" value="${g.visits_remaining ?? ''}" style="width:70px"></label></div>
+  <div class="row"><label>Payments applied <input name="payments_applied" type="number" min="0" step="0.01" value="${g.payments_applied ?? ''}" style="width:90px"></label>
+  <label>Remaining balance <input name="remaining_balance" type="number" min="0" step="0.01" value="${g.remaining_balance ?? ''}" style="width:90px"></label></div>
+  <label>Plan notes<textarea name="plan_notes" rows="3">${esc(g.plan_notes || '')}</textarea></label>
+  <label>Contract terms<textarea name="contract_terms" rows="3">${esc(g.contract_terms || '')}</textarea></label>
+  <div class="row"><button class="btn sm blue">Save plan details</button></div></form></details>`;
 const pppWindowRow = (w = {}) => '<div class="row" data-ppp-window>' +
   '<label>From ' + monSelect('window_start', PPP_ALL, w.start_month ? String(w.start_month).padStart(2,'0') : '') + '</label>' +
   '<label>To ' + monSelect('window_end', PPP_ALL, w.end_month ? String(w.end_month).padStart(2,'0') : '') + '</label>' +
@@ -580,6 +627,15 @@ document.addEventListener('click', async ev => {
   if (a) { ev.preventDefault(); ev.stopPropagation(); await post(`/plans/${a.dataset.pppAck}/ack`, {}); toast('Alert acknowledged'); refreshPlanBar(); return; }
 });
 document.addEventListener('submit', async ev => {
+  const wf = ev.target.closest('.ppp-wex-form');
+  if (wf) {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(wf));
+    const wex_details = {};
+    for (const k of ['billing_terms', 'visit_count', 'visits_remaining', 'payments_applied', 'remaining_balance', 'plan_notes', 'contract_terms']) wex_details[k] = (fd[k] ?? '').trim();
+    try { await post(`/plans/${wf.dataset.plan}`, { wex_details }); toast('Plan details saved'); route(); } catch (e) { toast(e.message || 'Could not save'); }
+    return;
+  }
   const form = ev.target.closest('.ppp-form'); if (!form) return;
   ev.preventDefault();
   pppSyncForm(form);
@@ -636,13 +692,7 @@ const accessHtml = j => {
 
 /** Compact lock/key chip for the phone job card (and Today cards). Tap expands if the notes are long. */
 function phoneAccessChip(j) {
-  const a = j.access || {}, code = (a.code || a.gate_code || '').trim();
-  const notes = (a.notes || j.access_notes || '').trim();
-  const extra = [a.property_type, a.gate_code && a.gate_code !== a.code ? 'gate ' + a.gate_code : '', notes].filter(Boolean).join(' · ');
-  if (!code && !extra) return '';
-  const full = [code, extra].filter(Boolean).join(' · ');
-  const long = full.length > 48;
-  return `<button type="button" class="ph-access-chip${long ? ' can-expand' : ''}" ${long ? 'data-access-expand' : ''} aria-expanded="false">${ico('key', 14)}<span class="ph-access-txt">${esc(full)}</span></button>`;
+  return `<button type="button" class="ph-access-chip access-one-tap" data-cp-job="${j.id}" aria-haspopup="dialog">${ico('key', 16)}<span>Access & contacts</span><span class="access-chevron">›</span></button>`;
 }
 function wireAccessChip(root) {
   (root || document).querySelectorAll('[data-access-expand]').forEach(b => {
@@ -687,15 +737,27 @@ async function setStatus(job, to, pos) {
   }
 }
 const TAPQ = 'fsmQueue';
-const queueTap = t => localStorage[TAPQ] = JSON.stringify([...JSON.parse(localStorage[TAPQ] || '[]'), t]);
+const queueOwner=()=>ME?.email||String(ME?.id||'');
+const queueTap=t=>localStorage[TAPQ]=JSON.stringify([...JSON.parse(localStorage[TAPQ]||'[]'),{...t,owner:queueOwner(),key:crypto.randomUUID()}]);
+let flushingQueue=false;
 async function flushQueue() {
-  const q = JSON.parse(localStorage[TAPQ] || '[]'); if (!q.length || !navigator.onLine) return;
-  localStorage[TAPQ] = '[]';
-  for (const t of q) { try { await post(`/jobs/${t.id}/status`, t); toast('Sent saved status'); } catch (e) { toast(`Saved tap dropped: ${e.message}`); } }
-  route();
+  if(flushingQueue||!ME||!navigator.onLine)return;
+  flushingQueue=true;
+  try {
+    const owner=queueOwner(), q=JSON.parse(localStorage[TAPQ]||'[]');
+    for(const t of q.filter(x=>x.owner===owner&&!x.review)) {
+      try {
+        await api('/jobs/'+t.id+'/status',{method:'POST',headers:{'Idempotency-Key':t.key},body:{status:t.status,expect_status:t.expect_status,confirm:t.confirm}});
+        localStorage[TAPQ]=JSON.stringify(JSON.parse(localStorage[TAPQ]||'[]').filter(x=>x.key!==t.key)); toast('Sent saved status');
+      } catch(e) {
+        if(e.offline||e.status>=500||e.status===429)break;
+        localStorage[TAPQ]=JSON.stringify(JSON.parse(localStorage[TAPQ]||'[]').map(x=>x.key===t.key?{...x,review:true}:x));toast('Saved status needs review: '+e.message);
+      }
+    }
+  } finally {flushingQueue=false;}
 }
 window.addEventListener('online', flushQueue);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.11').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.33.0').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -1125,6 +1187,7 @@ async function uploadJobFile(jobId, file, note) {
   const r = await fetch(BASE + `/api/photos/${jobId}`, { method: 'POST', body: fd, headers });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error?.message || d.error || r.statusText);
+  try { await OPS_UI.scanJobReceipt?.(jobId, file, note); } catch (e) { console.warn('Receipt check skipped', e); }
   return d;
 }
 
@@ -1320,6 +1383,14 @@ function locationPropertyName(label, address) {
 function scheduleCardName(j) {
   return locationPropertyName(j?.location_label, j?.address) || String(j?.address || '').trim() || (j?.customer || '');
 }
+// Agenda cards label the customer/property and show the distinct street only once.
+function scheduleAgendaName(j) {
+  return locationPropertyName(j?.location_label,j?.address) || String(j?.customer||j?.customer_name||'').trim() || compactJobAddress(j);
+}
+function agendaAddress(j) {
+  const address=compactJobAddress(j);
+  return address.toLowerCase()===scheduleAgendaName(j).toLowerCase()?'':address;
+}
 function scheduleGateCode(j) {
   const a = j.access || {};
   return String(a.code || a.gate_code || a.location_code || j.access_code || j.loc_access_code || j.gate_code || '').trim();
@@ -1354,7 +1425,7 @@ function jobBlock(j, flagged, opt = {}) {
   const gateTitle = gate2 ? `${gate} · gate ${gate2}` : gate;
   const gateHtml = gate ? `<span class="jgate" title="${esc(gateTitle)}">🔑 ${esc(gateShort(gate))}</span>${gate2 ? `<span class="jgate jgate2" title="${esc(gateTitle)}">gate ${esc(gateShort(gate2))}</span>` : ''}` : '';
   const custName = String(j.customer || j.customer_name || '').trim();
-  const custTop = custName ? `<b class="jcust" title="${esc(custName)}">${esc(custName)}</b>` : '';
+  const custTop = custName && custName !== scheduleCardName(j) ? `<b class="jcust" title="${esc(custName)}">${esc(custName)}</b>` : '';
   const body = `<b class="jname">${j.customer_plan ? pppStar() : ''}${esc(scheduleCardName(j))}</b>${gateHtml}${phone ? `${schedulePhoneHtml(j)}` : ''}`;
   return `<div class="jblock ${jobTypeClass(j)}${visitTypeClass(j)}${!j.tech_id ? ' unassigned' : ''}${j.status === 'complete' ? ' done' : ''}${j.helper_for_tech_id ? ' helper' : ''}${lay.cols > 1 ? ' split' : ''}${lay.cols >= 3 ? ' tight' : ''}${opt.horizontal ? ' hz' : ''}${gate2 ? ' has-gate2' : ''}${dragOk ? ' dragok' : ''}" role="link" tabindex="0" data-href="#/jobs/${j.id}" draggable="false" style="${style}" title="${esc(techNames(j))}${j.visit_type_label ? ' · ' + j.visit_type_label : ''}"${dragOk ? ` data-job="${j.id}" data-visit="${j.visit_id}" data-dur="${end - start}" data-start="${start}" data-tech="${opt.laneTech ?? ''}"` : ''}>
     ${flag}${helper}${crew}${visitTag(j)}${custTop}${body}</div>`;
@@ -1699,8 +1770,8 @@ async function schedule() {
     const cols = mode === 'mine' ? [meTech] : techs;
     grid = `<div class="tlist sched-agenda">${cols.map(t => `<div class="card tcard${isOnCall(t) ? ' is-oncall' : ''}"><h2 class="tcard-h" title="${esc(fullTechName(t))}">${avatar(t, 'md')} ${esc(shortTech(t))} ${ocChip(t)}<span class="muted small">${esc(t.truck || '')} · ${t.jobs.filter(keep).length} job${t.jobs.filter(keep).length === 1 ? '' : 's'}</span></h2>
       ${t.jobs.filter(keep).length ? `<table class="sl"><tr><th>Time</th><th>${mode === 'mine' ? 'Contact' : 'Job #'}</th><th>Name</th><th>Status</th></tr>${t.jobs.filter(keep).map(j => { const ct = primaryContact(j), phone = scheduleCardPhone(j), who = ct.name && ct.name !== j.customer ? ct.name : ''; const mid = mode === 'mine' ? `${who ? esc(who)+'<br>' : ''}${phone ? `${schedulePhoneHtml(j)}` : ''}` : `<b class="jn">${j.job_no}</b>`; return `<tr class="st-${j.status}" data-go="${j.id}"><td class="nw"><b>${hm(j.scheduled_start)}–${hm(j.scheduled_end)}</b></td><td>${mid}</td>
-        <td>${String(j.customer || j.customer_name || '').trim() && String(j.customer || j.customer_name).trim() !== scheduleCardName(j) ? `<b class="jcust-list">${esc(String(j.customer || j.customer_name).trim())}</b><br>` : ''}<a href="#/jobs/${j.id}">${esc(scheduleCardName(j))}</a>${PRIO(j)} ${pend(j)}<div class="muted small">${esc(withUnit(j.address, j.unit))}${mode === 'mine' ? tenantLine(j).replace('jtenant','small muted') : ''}</div>${mode !== 'mine' && phone ? `<div class="jtel-row">${schedulePhoneHtml(j)}</div>` : ''}</td><td>${pill(j.status)}</td></tr>`; }).join('')}</table>` : '<p class="muted">Open all day</p>'}</div>`).join('')}
-      ${mode === 'full' && unassigned.length ? `<div class="card tcard"><h2>Due Today</h2><table class="sl"><tr><th>Time</th><th>Job #</th><th>Customer</th></tr>${unassigned.map(j => `<tr data-go="${j.id}"><td class="nw"><b>${hm(j.scheduled_start)}–${hm(j.scheduled_end)}</b></td><td><b class="jn">${j.job_no}</b></td><td><a href="#/jobs/${j.id}">${esc(scheduleCardName(j))}</a><div class="muted small">${esc(withUnit(j.address, j.unit))}</div>${scheduleCardPhone(j) ? `<div class="jtel-row">${schedulePhoneHtml(j)}</div>` : ''}</td></tr>`).join('')}</table></div>` : ''}</div>`;
+        <td>${(() => { const cust = String(j.customer || j.customer_name || '').trim(); const prop = locationPropertyName(j.location_label, j.address); const addr = String(withUnit(j.address || '', j.unit || '')).trim(); const nav = routeUrl(j); const title = cust || prop || j.job_no || ('Job #' + j.id); const sub = (cust && prop && prop.toLowerCase() !== cust.toLowerCase()) ? `<div class="muted small">${esc(prop)}</div>` : ''; const addrHtml = addr ? (nav ? `<div class="addr-row"><a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a></div>` : `<div class="muted small">${esc(addr)}</div>`) : ''; return `<a class="jcust-link" href="#/jobs/${j.id}">${esc(title)}</a>${PRIO(j)} ${pend(j)}${sub}${addrHtml}${mode === 'mine' ? tenantLine(j).replace('jtenant','small muted') : ''}`; })()}${mode !== 'mine' && phone ? `<div class="jtel-row">${schedulePhoneHtml(j)}</div>` : ''}${isPhone()? `<button class="sched-access-btn" data-cp-job="${j.id}" aria-haspopup="dialog">Access & contacts</button>`:''}</td><td>${pill(j.status)}</td></tr>`; }).join('')}</table>` : '<p class="muted">Open all day</p>'}</div>`).join('')}
+      ${mode === 'full' && unassigned.length ? `<div class="card tcard"><h2>Due Today</h2><table class="sl"><tr><th>Time</th><th>Job #</th><th>Customer</th></tr>${unassigned.map(j => `<tr data-go="${j.id}"><td class="nw"><b>${hm(j.scheduled_start)}–${hm(j.scheduled_end)}</b></td><td><b class="jn">${j.job_no}</b></td><td>${(() => { const cust = String(j.customer || j.customer_name || '').trim(); const prop = locationPropertyName(j.location_label, j.address); const addr = String(withUnit(j.address || '', j.unit || '')).trim(); const nav = routeUrl(j); const title = cust || prop || j.job_no || ('Job #' + j.id); const sub = (cust && prop && prop.toLowerCase() !== cust.toLowerCase()) ? `<div class="muted small">${esc(prop)}</div>` : ''; const addrHtml = addr ? (nav ? `<div class="addr-row"><a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a></div>` : `<div class="muted small">${esc(addr)}</div>`) : ''; return `<a class="jcust-link" href="#/jobs/${j.id}">${esc(title)}</a>${sub}${addrHtml}`; })()}${scheduleCardPhone(j) ? `<div class="jtel-row">${schedulePhoneHtml(j)}</div>` : ''}</td></tr>`).join('')}</table></div>` : ''}</div>`;
   } else if (mode === 'mine' && horiz) {
     grid = hgrid(hrow(meTech, meTech.jobs, shortTech(meTech), meTech.truck || ''));
   } else if (mode === 'mine') {
@@ -1713,9 +1784,12 @@ async function schedule() {
     grid = hgrid(techs.map(t => hrow(t, t.jobs, shortTech(t), t.truck || '')).join('') + hrow(null, unassigned, DUE_TODAY));
   } else {
     const colCss = jobs => colW(overlapN(jobs));
+    const colCount = Math.max(1, techs.length + 1);
+    const customW = savedColWidth();
+    const dgStyle = `--col-count:${colCount}${customW ? `;--col-w:${customW}px` : ''}`;
     const heads = ['<div class="daygrid-corner"></div>', ...techs.map(t => head(t, shortTech(t), t.truck || '', colCss(t.jobs))), head(null, DUE_TODAY, '', colCss(unassigned))];
     const cols = [...techs.map(t => col(t.name, t.jobs, t, colCss(t.jobs))), col(DUE_TODAY, unassigned, null, colCss(unassigned))];
-    grid = `<div class="daygrid-wrap"><div class="daygrid-scroll"><div class="daygrid">
+    grid = `<div class="daygrid-wrap"><div class="daygrid-scroll"><div class="daygrid" style="${dgStyle}">
       <div class="daygrid-head">${heads.join('')}</div>
       <div class="daygrid-body"><div class="daygrid-hours" style="height:${lane.height}px">${lane.hours}</div>
       <div class="daygrid-cols">${cols.join('')}</div></div>
@@ -1726,11 +1800,11 @@ async function schedule() {
   if (!setApp(`<div class="sched-chrome">
     <div class="sched-top">
       <button type="button" class="icon-btn" id="sched-back" aria-label="Back">←</button>
-      <h1>Schedule (MST)</h1>
+      <h1>Schedule <span class="sched-tz">MST</span></h1>${canPlace()&&ME.operations_modules?.dispatch!==false?'<a class="btn ghost sm smart-dispatch-link" href="#/smart-dispatch?date='+date+'">Smart dispatch</a>':''}
       <button type="button" class="icon-btn ${listOn ? 'on' : ''}" id="sched-list" aria-label="${listOn ? 'Show day grid' : 'Show list'}" aria-pressed="${listOn ? 'true' : 'false'}">☰</button>
       <button type="button" class="icon-btn ${hideDone ? 'on' : ''}" id="sched-filter" aria-label="Filter" aria-expanded="false">▾</button>
     </div>
-    <div class="sched-daybar">
+    <div class="sched-daybar" data-compact-schedule>
       ${isPhone() ? `<div class="seg ph-sched-toggle" role="tablist" aria-label="List or schedule">
         <button type="button" class="seg-btn ${listOn ? 'on' : ''}" data-phsched="list" role="tab" aria-selected="${listOn}">${ico('list', 18)} List</button>
         <button type="button" class="seg-btn ${listOn ? '' : 'on'}" data-phsched="board" role="tab" aria-selected="${!listOn}">${ico('schedule', 18)} Schedule</button>
@@ -1742,7 +1816,7 @@ async function schedule() {
         <a class="btn red sm sched-new" href="#/jobs/new?date=${date}">+ New</a>
       </div>
       ${onCall ? `<a class="oncall-badge" href="#/on-call?date=${date}" title="On-call schedule">On call: <b>${esc(shortTech(techs.find(t => t.id === onCallId) || { name: onCall.tech, nickname: onCall.nickname }))}</b></a>` : ''}
-      <div class="sched-segs">
+      ${isPhone() && isNewLayout() ? '<details class="sched-options"><summary>View options</summary>' : ''}<div class="sched-segs">
         <div class="seg" role="tablist" aria-label="Schedule view">
           <button type="button" class="seg-btn ${mode === 'full' ? 'on' : ''}" data-mode="full" role="tab" aria-selected="${mode === 'full'}">Full day</button>
           <button type="button" class="seg-btn ${mode === 'mine' ? 'on' : ''}" data-mode="mine" role="tab" aria-selected="${mode === 'mine'}">My schedule</button>
@@ -1752,7 +1826,9 @@ async function schedule() {
           <button type="button" class="seg-btn ${horiz ? 'on' : ''}" data-layout="horizontal" aria-pressed="${horiz}" title="Techs are rows, time runs across">⇄ Horizontal</button>
         </div>
       </div>
+      ${!isPhone() && !listOn && !horiz && mode === 'full' ? `<div class="colw-ctl" role="group" aria-label="Column width"><span class="colw-lbl">Cols</span><button type="button" id="colw-dec" title="Narrower columns">−</button><button type="button" id="colw-fit" title="Auto-fit columns">Fit</button><button type="button" id="colw-inc" title="Wider columns">+</button></div>` : ''}
       ${mode === 'mine' ? `<label class="me-pick">${picked === ME.id ? 'Me' : 'Showing'} <select id="my-tech">${techOpts}</select></label>` : ''}
+      ${isPhone() && isNewLayout() ? '</details>' : ''}
     </div>
     <div class="filter-pop" id="filter-pop" hidden>
       <label class="inl"><input type="checkbox" id="hide-done" ${hideDone ? 'checked' : ''}> Hide completed jobs</label>
@@ -1787,13 +1863,21 @@ async function schedule() {
     } catch (er) { toast(er.message || 'Could not sort the queue'); }
   };
   $('#dd').onchange = e => location.hash = `#/schedule?date=${e.target.value}`;
-  document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = `#/jobs/${r.dataset.go}`; });
+  document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
   document.querySelectorAll('.jblock .jtel, .tlist .jtel').forEach(el => el.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const n = el.dataset.tel || el.getAttribute('href')?.replace(/^tel:/,''); if (n) location.href = 'tel:' + n; }));
   document.querySelectorAll('.jblock[data-href]').forEach(el => { el.onclick = e => { if (e.target.closest('a')) return; location.hash = el.dataset.href; }; el.onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); location.hash = el.dataset.href; } }; });
   $('#sched-back').onclick = () => { if (history.length > 1) history.back(); };
   $('#sched-list').onclick = () => { localStorage[SCHED_LIST_KEY] = listOn ? '' : '1'; schedule(); };
   document.querySelectorAll('[data-phsched]').forEach(b => b.onclick = () => { localStorage[PHONE_SCHED_KEY] = b.dataset.phsched; schedule(); });
   wireSchedPinch(document.querySelector('.daygrid-scroll'));
+  const applyColW = w => {
+    const dg = document.querySelector('.daygrid');
+    if (w) { localStorage[SCHED_COLW_KEY] = String(w); dg?.style.setProperty('--col-w', w + 'px'); }
+    else { localStorage.removeItem(SCHED_COLW_KEY); dg?.style.removeProperty('--col-w'); }
+  };
+  $('#colw-dec')?.addEventListener('click', () => { const cur = savedColWidth() || Math.round(document.querySelector('.daygrid-tech')?.getBoundingClientRect().width || 180); applyColW(Math.max(130, cur - 24)); });
+  $('#colw-inc')?.addEventListener('click', () => { const cur = savedColWidth() || Math.round(document.querySelector('.daygrid-tech')?.getBoundingClientRect().width || 180); applyColW(Math.min(280, cur + 24)); });
+  $('#colw-fit')?.addEventListener('click', () => applyColW(0));
   $('#sched-filter').onclick = e => {
     const pop = $('#filter-pop');
     const open = pop.hidden;
@@ -1841,7 +1925,7 @@ const customerPlanCard = g => {
   return `<div class="oreq"><b>${esc(g.plan_name)}</b> <span class="chip">${planStatusLabel(g)}</span> · ${esc(g.visits_per_year)} visits/yr${g.price ? ' · ' + money(g.price) : ''}
     <div class="small muted">${planTerm(g)}</div>${pppDetails(g)}
     <div class="small muted">${esc(g.address || '')}${g.address ? ' · ' : ''}${pppClosed(g) ? '' : `next visit due <b>${esc(g.next_visit_due || '—')}</b>${g.next_visit_job ? ` · <a href="#/jobs/${g.next_visit_job.id}">${esc(g.next_visit_job.summary || g.next_visit_job.job_number || 'Checkup')}</a>` : ''}`}${pppWindows(g) ? (pppClosed(g) ? '' : ' · ') + esc(pppWindows(g)) : ''}</div>
-    ${!pppClosed(g) && ME?.role === 'admin' ? `<details><summary class="small">Change windows</summary>${pppForm({ customerId: g.customer_id, plan: g })}</details>` : ''}</div>`;
+    ${!pppClosed(g) && ME?.role === 'admin' ? `<details><summary class="small">Change windows</summary>${pppForm({ customerId: g.customer_id, plan: g })}</details>` : ''}${pppWexForm(g)}</div>`;
 };
 const customerPlanCards = (list = []) => {
   const current = list.filter(g => !pppClosed(g)).sort((a, b) => (planState(a) === 'active' ? 0 : 1) - (planState(b) === 'active' ? 0 : 1));
@@ -1849,7 +1933,7 @@ const customerPlanCards = (list = []) => {
   return (current.map(customerPlanCard).join('') || '<p class="muted">No active plan. A maintenance plan gets the lower price tier.</p>') +
     (history.length ? `<details class="plan-history"><summary>Expired / history (${history.length})</summary>${history.map(customerPlanCard).join('')}</details>` : '');
 };
-const agreementTable = rows => `<table><tr><th>Customer</th><th>Plan</th><th>Next due</th><th></th></tr>${rows.map(g => `<tr><td>${planState(g) === 'active' ? pppStar() : ''} <a href="#/customers/${g.customer_id}">${esc(g.customer)}</a><div class="small muted">${esc(g.address || '')}</div></td><td>${esc(g.plan_name)}${pppWindows(g) ? `<div class="small muted">${esc(pppWindows(g))}</div>` : ''}${pppDetails(g)}<div style="margin-top:3px"><span class="chip">${planStatusLabel(g)}</span></div><div class="small muted">${planTerm(g)}</div></td><td>${esc(g.next_visit_due || '—')}${g.next_service_window && !g.next_visit_job ? `<div class="small muted">${esc(g.next_service_window.label)}</div>` : ''}${g.next_visit_job ? `<div class="small muted"><a href="#/jobs/${g.next_visit_job.id}">${esc(g.next_visit_job.summary || g.next_visit_job.job_number || 'Checkup')}</a> · ${esc(g.next_visit_job.window || '')}</div>` : ''}</td><td class="right">${g.next_visit_job ? `<a href="#/jobs/${g.open_job_id}">${g.next_visit_job.scheduled_start ? 'Visit booked' : 'Open checkup'}</a>` : g.open_job_id ? `<a href="#/jobs/${g.open_job_id}">Open job</a>` : (pppClosed(g) ? '' : `<button class="btn sm blue" data-sched="${g.id}">Create visit</button>`)}</td></tr>`).join('')}</table>`;
+const agreementTable = rows => `<table class="sl"><tr><th>Customer</th><th>Plan</th><th>Next due</th><th></th></tr>${rows.map(g => `<tr><td>${planState(g) === 'active' ? pppStar() : ''} <a href="#/customers/${g.customer_id}">${esc(g.customer)}</a><div class="small muted">${esc(g.address || '')}</div></td><td>${esc(g.plan_name)}${pppWindows(g) ? `<div class="small muted">${esc(pppWindows(g))}</div>` : ''}${pppDetails(g)}${pppWexForm(g)}<div style="margin-top:3px"><span class="chip">${planStatusLabel(g)}</span></div><div class="small muted">${planTerm(g)}</div></td><td>${esc(g.next_visit_due || '—')}${g.next_service_window && !g.next_visit_job ? `<div class="small muted">${esc(g.next_service_window.label)}</div>` : ''}${g.next_visit_job ? `<div class="small muted"><a href="#/jobs/${g.next_visit_job.id}">${esc(g.next_visit_job.summary || g.next_visit_job.job_number || 'Checkup')}</a> · ${esc(g.next_visit_job.window || '')}</div>` : ''}</td><td class="right">${g.next_visit_job ? `<a href="#/jobs/${g.open_job_id}">${g.next_visit_job.scheduled_start ? 'Visit booked' : 'Open checkup'}</a>` : g.open_job_id ? `<a href="#/jobs/${g.open_job_id}">Open job</a>` : (pppClosed(g) ? '' : `<button class="btn sm blue" data-sched="${g.id}">Create visit</button>`)}</td></tr>`).join('')}</table>`;
 const shift = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 
 // ---------------- Jobs list ----------------
@@ -1890,7 +1974,7 @@ async function jobsPage() {
     });
   }
   lc.bind();
-  document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = `#/jobs/${r.dataset.go}`; });
+  document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
 }
 
 // ---------------- Flags ----------------
@@ -2401,15 +2485,25 @@ async function presentEmailSheet(d) {
 
 function settingsPage() {
   const _rt = ROUTE_GEN;
-  const items = [['#/time', '⏱', 'Time clock', 'Hours, punches, shop geofence'], ['#/pricebook', '💲', 'Price book', 'Prices, SKUs, aliases, rules'], ['#/checklists', '✅', 'Checklists', 'Templates and when to suggest them'], ['#/automation', '📍', 'GPS tracking', 'Update job status when a truck arrives or leaves'], ['#/agents', '🤖', 'AI agents', 'Keys, scopes, signatures, audit log'],
+  const items = [['#/operations-modules', '⚙', 'Operations modules', 'Turn inventory tracking and smart dispatch on or off'], ['#/time', '⏱', 'Time clock', 'Hours, punches, shop geofence'], ['#/pricebook', '💲', 'Price book', 'Prices, SKUs, aliases, rules'], ['#/checklists', '✅', 'Checklists', 'Templates and when to suggest them'], ['#/automation', '📍', 'GPS tracking', 'Update job status when a truck arrives or leaves'], ['#/agents', '🤖', 'AI agents', 'Keys, scopes, signatures, audit log'],
     ['#/webhooks', '🔔', 'Webhooks', 'Tell other systems when things change'], ['#/quickbooks', '📒', 'Accounting', 'QuickBooks and other accounting file downloads'], ['#/payments', '💳', 'Payments', 'Send customers a card or wallet payment link'], ['#/email', '✉️', 'Email', 'Invoice email template for Present / send (opens your email app)'], ['#/chat', '💬', 'Chat', 'Office and tech messages'], ['#/agreements', '🔁', 'Maintenance agreements', 'Visits coming due'],
     ['#/colors', '🎨', 'Type colors', 'One color per type, used for jobs and visits (applies for everyone)'], ['#/tech-order', '⇅', 'Schedule tech order', 'The order of techs on the schedule (applies for everyone)'], ['#/on-call', '📟', 'On-call schedule', 'Who is on call each day: days, ranges, weekly rotation, swaps'], ['#/callbacks', '↩️', 'Callback report', 'Callback visits per tech over a date range'], ['#/activity', '📜', 'Activity log', 'Who changed what, across the shop'], ['#/users', '👥', 'Users & techs', 'Usernames, passwords, roles, skills, photos, who is on the schedule'], ['#/trucks', '🚚', 'Trucks', 'Names, Reveal vehicle numbers, who drives which'], ['#/money', '📊', 'Money', 'Invoiced, collected, who owes, sales tax, and spreadsheet downloads']];
-  if (!setApp(`<h1>Settings</h1>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>💾 Full data backup</h2><p class="small muted">One zip to this computer: a spreadsheet (CSV) per table, a full JSON copy for restoring, and a manifest with row counts. Passwords, sign-in tokens and API keys are left out. Each download is logged.</p><button class="btn blue" id="dl-backup">Download full backup</button></div>` : ''}<div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
+  if (!setApp(`<h1>Settings</h1>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>Sanitized data export</h2><p class="small muted">CSV and JSON records for review. Credentials and some linked records are omitted; this is not a complete recovery backup. Protect customer information.</p><button class="btn blue" id="dl-backup">Download export</button></div>` : ''}${ME?.role==='admin'?'<div class="card"><h2>Job access & permissions</h2><p class="small muted">Configure fields, note labels and team-wide job visibility.</p><button class="btn" id="access-settings">Customize access</button></div>':''}<div class="card layout-card"><h2>Display layout <span class="layout-pill">${activeLayout() === 'new' ? 'New' : 'Classic'}</span></h2><p class="small muted">Switch between the redesigned layout (New) and the classic v40.31.0 layout (Classic). All fixes and Access &amp; contacts work in both.</p>${ME?.role === 'admin' ? `<div class="row" style="margin-bottom:8px"><label>Company default <select id="ui-layout-company"><option value="new" ${companyLayout() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${companyLayout() === 'classic' ? 'selected' : ''}>Classic</option></select></label><button class="btn sm" id="ui-layout-save">Save default</button></div>` : ''}<div class="row"><label>This device <select id="ui-layout-device"><option value="" ${!userLayoutPref() ? 'selected' : ''}>Company default (${companyLayout() === 'new' ? 'New' : 'Classic'})</option><option value="new" ${userLayoutPref() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${userLayoutPref() === 'classic' ? 'selected' : ''}>Classic</option></select></label></div></div><div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
+  $('#access-settings')?.addEventListener('click',openAccessConfig);
+  $('#ui-layout-save')?.addEventListener('click', async () => {
+    const layout = $('#ui-layout-company').value;
+    try { await api('/settings/ui-layout', { method: 'PUT', body: { layout } }); ME.ui_layout = layout; applyLayout(); toast('Company layout set to ' + (layout === 'new' ? 'New' : 'Classic')); settingsPage(); } catch (e) { toast(e.message || 'Could not save layout'); }
+  });
+  $('#ui-layout-device')?.addEventListener('change', e => {
+    const v = e.target.value;
+    if (v) localStorage[UI_LAYOUT_KEY] = v; else localStorage.removeItem(UI_LAYOUT_KEY);
+    applyLayout(); toast('Device layout: ' + (v ? (v === 'new' ? 'New' : 'Classic') : 'Company default')); settingsPage();
+  });
   $('#dl-backup')?.addEventListener('click', async ev => { const b = ev.currentTarget; b.disabled = true; b.textContent = 'Building backup…';
     try { const res = await fetch(BASE + '/api/v1/admin/backup', { headers: devHdr() }); if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error?.message || 'Backup failed'); }
       const name = (res.headers.get('content-disposition') || '').match(/filename="?([^";]+)/)?.[1] || 'fsm-backup.zip'; const url = URL.createObjectURL(await res.blob());
       const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); toast('Backup downloaded');
-    } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = 'Download full backup'; } });
+    } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = 'Download export'; } });
 }
 
 // ---------------- New request (soft duplicate warning) ----------------
@@ -2613,7 +2707,7 @@ async function jobDetail(id, screen) {
   <div class="row small" style="margin-bottom:8px">${statusChips(j)}</div>
   <div class="jcounts-line">${jobCountsHtml(j)}</div>${progressBar(j)}${cust}${flagBox}${accessHtml(j) ? `<div class="banner blue">${accessHtml(j)}</div>` : ''}
   <div class="grid g2">
-  <div class="card" id="job-schedule"><h2>Job at a glance</h2><table class="kvt">
+  <div class="card" id="job-schedule"><div class="ops-section-title"><h2>Job at a glance</h2>${ME.operations_modules?.inventory!==false?`<a class="btn ghost sm" href="#/inventory?job=${j.id}">Parts &amp; stock</a>`:''}</div><table class="kvt">
     <tr><th>Customer</th><td><a href="#/customers/${j.customer_id}">${esc(j.customer)}</a></td></tr>
     ${j.maintenance_plan ? '<tr><th>Maintenance plan</th><td>' + esc(j.maintenance_plan.label) + (j.maintenance_plan.date ? ' · ' + esc(j.maintenance_plan.date) : '') + (j.maintenance_plan.plan_status === 'cancelled' ? ' · Cancelled' : j.maintenance_plan.plan_status === 'expired' ? ' · Expired / history' : '') + '</td></tr>' : ''}
     <tr><th>Address</th><td>${esc(withUnit(j.address, j.unit))}${j.city ? ', ' + esc(j.city) : ''} ${routeBtn(j)}</td></tr>
@@ -2726,41 +2820,59 @@ function showDraft(d, jobId) {
 
 // ---------------- Tech mobile ----------------
 async function techView() {
-  const [sch, clock] = await Promise.all([api(`/schedule?date=${today()}`), api('/time/status')]);
+  const _rt = ROUTE_GEN;
+  const [sch, clock] = await Promise.all([
+    api(`/schedule?date=${today()}`).catch(() => ({ techs: [] })),
+    api('/time/status').catch(e => ({ unavailable: true, error: e.message || 'unavailable', clocked_in: false, today_minutes: 0 })),
+  ]);
+  if (stale(_rt)) return;
   const seen = new Set();   // one card per visit today (a multi-visit job shows only today's visit)
-  const jobs = [...(sch.techs || []).filter(t => t.id === ME.id).flatMap(t => t.jobs), ...(sch.techs || []).flatMap(t => t.jobs), ...(sch.unassigned || [])]
-    .filter(j => { const k = j.id + ':' + (j.visit_id || ''); if (seen.has(k)) return false; seen.add(k); return true; });
-  jobs.sort((a, b) => (a.scheduled_start || '').localeCompare(b.scheduled_start || ''));
+  const jobs = (Array.isArray(sch?.techs) ? sch.techs : [])
+    .filter(t => t && t.id === ME?.id)
+    .flatMap(t => Array.isArray(t.jobs) ? t.jobs : [])
+    .filter(j => { if (!j || j.id == null) return false; const k = j.id + ':' + (j.visit_id || ''); if (seen.has(k)) return false; seen.add(k); return true; });
+  jobs.sort((a, b) => String(a.scheduled_start || '').localeCompare(String(b.scheduled_start || '')));
   const mine = jobs.filter(j => j.status !== 'canceled');
   const prompts = mine.filter(j => j.invoice_prompt);
-  const queued = JSON.parse(localStorage[TAPQ] || '[]').length;
-  const clockCard = `<div class="card tclock"><div class="row"><div><b>${clock.clocked_in ? '🟢 Clocked in' : '⚪ Clocked out'}</b><div class="small muted">${clock.clocked_in ? 'since ' + fmtAt(clock.since) + ' · ' : ''}${mins(clock.today_minutes)} today</div></div><span class="sp"></span>
-    <button class="btn ${clock.clocked_in ? '' : 'ok'}" id="clk">${clock.clocked_in ? 'Clock out' : 'Clock in'}</button></div>${clock.require_shop_geofence ? '<div class="small muted">Shop geofence is on: clock in/out at the shop.</div>' : ''}</div>`;
+  let queued = 0;
+  try { queued = JSON.parse(localStorage[TAPQ] || '[]').filter(t => t && t.owner === queueOwner()).length; } catch {}
+  const clk = clock || { clocked_in: false, today_minutes: 0 };
+  const clockCard = clk.unavailable ? '<div class="card tclock">Time clock unavailable: ' + esc(clk.error || '') + '</div>' : `<div class="card tclock"><div class="row"><div><b>${clk.clocked_in ? '🟢 Clocked in' : '⚪ Clocked out'}</b><div class="small muted">${clk.clocked_in && clk.since ? 'since ' + fmtAt(clk.since) + ' · ' : ''}${mins(clk.today_minutes || 0)} today</div></div><span class="sp"></span>
+    <button class="btn ${clk.clocked_in ? '' : 'ok'}" id="clk">${clk.clocked_in ? 'Clock out' : 'Clock in'}</button></div>${clk.require_shop_geofence ? '<div class="small muted">Shop geofence is on: clock in/out at the shop.</div>' : ''}</div>`;
   const banners = `${queued ? `<div class="banner">${queued} status tap(s) saved offline, waiting for signal.</div>` : ''}
-  ${prompts.map(j => `<div class="banner">🧾 <b>${j.job_no}</b> is complete. <a href="#/jobs/${j.id}">Dictate the invoice →</a></div>`).join('')}`;
-  const phoneCards = mine.map(j => `<article class="tj tj-phone">
+  ${prompts.map(j => `<div class="banner">🧾 <b>${esc(j.job_no || ('Job #' + j.id))}</b> is complete. <a href="#/jobs/${j.id}">Dictate the invoice →</a></div>`).join('')}`;
+  const fullAddr = j => { const a = String(withUnit(j.address || '', j.unit || '')).trim(); return a ? (j.city ? `${a}, ${j.city}` : a) : ''; };
+  const phoneCards = mine.map(j => {
+    const addr = fullAddr(j), nav = routeUrl(j);
+    const cust = String(j.customer || j.customer_name || '').trim() || j.job_no || ('Job #' + j.id);
+    return `<article class="tj tj-phone">
     <a class="tj-head" href="#/jobs/${j.id}">
-      <div class="tj-time">${hm(j.scheduled_start) || '—'}–${hm(j.scheduled_end) || ''}</div>
-      <div class="tj-meta">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} ${typeLbl(j)} ${pill(j.status)} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
-      <h2>${esc(j.customer)}</h2>
-      <div class="tj-addr">${esc(withUnit(j.address, j.unit) || '')}${j.city ? ', ' + esc(j.city) : ''}</div>
-      <div class="tj-sum">${esc(j.summary)}</div>
+      <div class="tj-time">${hm(j.scheduled_start) || '—'}${j.scheduled_end ? '–' + hm(j.scheduled_end) : ''}</div>
+      <div class="tj-meta">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} ${typeLbl(j)} ${pill(j.status || 'idle')} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
+      <h2>${esc(cust)}</h2>
+      ${j.summary ? `<div class="tj-sum">${esc(j.summary)}</div>` : ''}
     </a>
+    ${addr ? `<div class="addr-row">${nav ? `<a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a>` : `<span class="muted small">${esc(addr)}</span>`}</div>` : ''}
     ${phoneAccessChip(j)}
     ${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}
-    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min) : ' (running)'}</div>` : ''}
+    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
     ${phoneActionGrid(j, { schedule: true })}
-  </article>`).join('') || '<p class="muted">No jobs today.</p>';
-  const deskCards = mine.map(j => `<div class="tj"><div class="row">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} <b>${hm(j.scheduled_start)}–${hm(j.scheduled_end)}</b><span class="sp"></span>${pill(j.status)}</div>
+    ${ME.operations_modules?.inventory !== false ? `<a class="btn ghost stock-job-link" href="#/inventory?job=${j.id}">Record parts used</a>` : ''}
+  </article>`;
+  }).join('') || '<p class="muted">No jobs today.</p>';
+  const deskCards = mine.map(j => {
+    const addr = fullAddr(j), nav = routeUrl(j);
+    return `<div class="tj"><div class="row">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} <b>${hm(j.scheduled_start) || '—'}${j.scheduled_end ? '–' + hm(j.scheduled_end) : ''}</b><span class="sp"></span>${pill(j.status || 'idle')}</div>
     <div class="small">${typeLbl(j)} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
-    <h2>${esc(j.summary)}</h2><div>${esc(j.customer)}</div><div class="small"><a target="_blank" href="https://maps.google.com/?q=${j.lat},${j.lng}">${esc(withUnit(j.address, j.unit))}, ${esc(j.city || '')}</a></div>${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}${accessHtml(j)}
-    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min) : ' (running)'}</div>` : ''}
-    <div class="tbtns">${['en_route', 'at_job', 'complete'].map(s => `<button class="btn ${s === 'complete' ? 'ok' : s === 'at_job' ? 'amber' : 'blue'}" data-job="${j.id}" data-visit="${j.visit_id || ''}" data-st="${s}" ${j.status === s || j.status === 'complete' ? 'disabled' : ''}>${TECH[s]}</button>`).join('')}</div>
-    <div class="row" style="margin-top:10px"><a href="#/jobs/${j.id}">Notes, parts, photos, invoice →</a></div></div>`).join('') || '<p>No jobs today.</p>';
+    <h2>${esc(j.summary || j.job_no || ('Job #' + j.id))}</h2><div>${esc(j.customer || j.customer_name || '')}</div>${addr ? `<div class="small">${nav ? `<a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a>` : esc(addr)}</div>` : ''}${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}${accessHtml(j)}
+    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
+    <div class="tbtns">${['en_route', 'at_job', 'complete'].map(st => `<button class="btn ${st === 'complete' ? 'ok' : st === 'at_job' ? 'amber' : 'blue'}" data-job="${j.id}" data-visit="${j.visit_id || ''}" data-st="${st}" ${j.status === st || j.status === 'complete' ? 'disabled' : ''}>${TECH[st]}</button>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><a href="#/jobs/${j.id}">Notes, parts, photos, invoice →</a></div></div>`;
+  }).join('') || '<p>No jobs today.</p>';
   if (!setApp(isPhone()
     ? `<h1 class="ph-day">Today · ${today()}</h1>${clockCard}${banners}${phoneCards}`
     : `<h1>My day · ${today()}</h1>${clockCard}${banners}${deskCards}`, _rt)) return;
-  $('#clk').onclick = async () => {
+  if($('#clk'))$('#clk').onclick = async () => {
     const pos = await getPos();
     try { await post('/time/clock', { action: clock.clocked_in ? 'out' : 'in', ...(pos || {}) }); toast(clock.clocked_in ? 'Clocked out' : 'Clocked in'); route(); } catch (e) { toast(e.message); } };
   if (isPhone()) { wirePhoneActions(document, mine); wireAccessChip(document); }
@@ -4022,12 +4134,12 @@ async function trucksPage() {
     ['tech', 'Assigned tech', t => t.tech], ['plate', 'Plate', t => t.plate], ['status', 'Active first', t => t.active ? 0 : 1]
   ] });
   trucks.splice(0, trucks.length, ...lc.apply(trucks));
-  if (!setApp(`<div class="row"><h1>Trucks</h1><span class="sp"></span><a class="btn ghost" href="#/users">Users &amp; techs</a></div>
+  if (!setApp(`<div class="row"><h1>Trucks</h1><span class="sp"></span>${ME.operations_modules?.inventory!==false?'<a class="btn blue" href="#/inventory">Fleet inventory</a>':''}<a class="btn ghost" href="#/users">Users &amp; techs</a></div>
     ${lc.html()}<div class="card ut-wrap"><table class="sl tt"><tr><th>Name</th><th>Reveal vehicle number</th><th>Plate</th><th>Assigned tech</th><th>Active</th><th></th></tr>${trucks.map(t => `<tr data-t="${t.id}">
       <td data-label="Name"><input name="name" value="${esc(t.name)}"></td><td data-label="Reveal vehicle #"><input name="vehicle_no" value="${esc(t.vehicle_no || '')}" placeholder="as shown in Verizon Reveal"></td>
       <td data-label="Plate"><input name="plate" value="${esc(t.plate || '')}"></td>
       <td data-label="Tech"><select name="tech_id"><option value="">Nobody</option>${techsOnly.map(u => `<option value="${u.id}" ${u.id === t.tech_id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></td>
-      <td data-label="Active"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn sm" data-save="${t.id}">Save</button></td></tr>`).join('')}</table>
+      <td data-label="Active"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}></td><td><button class="btn sm" data-save="${t.id}">Save</button>${ME.operations_modules?.inventory!==false?` <a class="btn ghost sm" href="#/inventory?truck=${t.id}">Stock</a>`:String()}</td></tr>`).join('')}</table>
     <p class="small muted">The Reveal vehicle number must match the vehicle name in Verizon Reveal so positions land on the right truck.</p></div>
     <details class="card"><summary><b>+ Add a truck</b></summary><form id="nt" class="f" style="margin-top:8px"><label>Name<input name="name" required></label><label>Reveal vehicle number<input name="vehicle_no"></label><label>Plate<input name="plate"></label>
       <label>Tech<select name="tech_id"><option value="">Nobody</option>${techsOnly.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><div><button class="btn red">Add truck</button></div></form></details>`, _rt)) return;
@@ -4462,6 +4574,9 @@ async function openContactsPicker({ jobId = null, customerId = null } = {}) {
     return;
   }
   if (!d.isConnected) return;
+  let access=null, accessError='';
+  if(jobId)try { access=await api('/jobs/'+jobId+'/access-info'); } catch(e) { accessError=e.message; }
+  if(!d.isConnected)return;
   const items = r.items || [];
   const rows = items.map(it => {
     const note = it.source === 'note';
@@ -4472,10 +4587,50 @@ async function openContactsPicker({ jobId = null, customerId = null } = {}) {
       + (note ? '<span class="cpick-hint">Found in a note, not saved as a contact</span>' : '')
       + '</span><span class="cpick-call" aria-hidden="true">' + ico('call', 22) + '</span></a>';
   }).join('');
-  box.innerHTML = '<h2>Contacts</h2>'
+  box.innerHTML = '<h2>'+ (jobId?'Access & contacts':'Contacts') +'</h2>'
+    + (jobId?accessPanelHtml(access,accessError):'')
     + (items.length ? '<p class="small muted cpick-sub">Tap a contact to call.</p><div class="cpick-list">' + rows + '</div>' : '<p class="muted cpick-none">No numbers on file</p>')
     + '<div class="row" style="margin-top:12px"><button type="button" class="btn ghost" data-dismiss>Close</button></div>';
   box.querySelector('[data-dismiss]').onclick = () => d.close();
+  if(jobId&&access) {
+    box.querySelectorAll('[data-save-access]').forEach(btn=>btn.onclick=async()=>{
+      const wrap=btn.closest('.access-field');
+      try { await api('/jobs/'+jobId+'/access-info',{method:'PUT',body:{field_key:btn.dataset.saveAccess,value:wrap.querySelector('input').value,scope:wrap.querySelector('select').value}}); toast('Access field saved'); d.close(); openContactsPicker({jobId}); } catch(e) { toast(e.message); }
+    });
+    box.querySelectorAll('[data-accept-candidate]').forEach(btn=>btn.onclick=()=>{
+      btn.closest('.access-field').querySelector('input').value=btn.dataset.acceptCandidate;
+    });
+    box.querySelector('[data-access-config]')?.addEventListener('click',()=>{d.close();openAccessConfig();});
+  }
+}
+function accessPanelHtml(access,error) {
+  if(!access)return '<p class="small muted">Access details unavailable: '+esc(error)+'</p>';
+  const admin=ME.role==='admin';
+  return '<section class="access-panel"><div class="row"><h3>Property access</h3><span class="sp"></span>'+(admin?'<button class="btn ghost sm" data-access-config>Customize</button>':'')+'</div>'
+    +access.fields.map(f=>{
+      const candidates=f.candidates||[];
+      const candidateRows=candidates.map(c=>`<div class="access-candidate"><span>${esc(c.value)} <small>· ${esc(c.source)}</small></span>${admin?`<button type="button" class="btn ghost sm" data-accept-candidate="${esc(c.value)}">Use</button>`:''}</div>`).join('');
+      const shown=f.value?(f.type==='phone'?`<a href="tel:${esc(scheduleTelHref(f.value))}">${esc(f.value)}</a>`:esc(f.value)):'<span class="muted">Not on file</span>';
+      return `<div class="access-field"><div class="access-label">${esc(f.label)}${f.source?' <small>· '+esc(f.source)+'</small>':''}</div><div class="access-value">${shown}</div>
+        ${f.conflict?'<div class="access-warning">Conflicting note suggestions — check with office.</div>':''}
+        ${f.requires_review&&!admin?'<div class="access-warning">Code found in notes; office verification needed.</div>':''}
+        ${candidateRows?'<div class="access-suggestions"><small>Unverified from notes</small>'+candidateRows+'</div>':''}
+        ${admin?`<div class="access-edit"><input aria-label="Confirmed ${esc(f.label)}" placeholder="Confirm or enter value" value="${esc(f.value||'')}"><select aria-label="Save scope"><option value="job">This job</option>${access.location_available?'<option value="location">This location</option>':''}</select><button class="btn sm" data-save-access="${esc(f.key)}">Save</button></div>`:''}</div>`;
+    }).join('')+'</section>';
+}
+async function openAccessConfig() {
+  let c;try{c=await api('/settings/access-fields');}catch(e){toast(e.message);return;}
+  const d=dlgBox('<div class="access-config"><h2>Access fields & team visibility</h2><label class="inl"><input type="checkbox" id="team-access-read"> All technicians can read every job, even unscheduled jobs</label><div id="access-defs"></div><div class="row"><button class="btn ghost" id="access-add">+ Add field</button><span class="sp"></span><button class="btn" id="access-config-save">Save settings</button></div></div>');
+  const host=d.querySelector('#access-defs');
+  d.querySelector('#team-access-read').checked=c.team_job_read;
+  const fieldRow=f=>`<div class="access-def"><input data-f="key" aria-label="Field key" placeholder="field_key" value="${esc(f.key||'')}"><input data-f="label" aria-label="Field label" placeholder="Field label" value="${esc(f.label||'')}"><select data-f="type" aria-label="Type">${['secret','phone','text'].map(v=>`<option ${f.type===v?'selected':''}>${v}</option>`).join('')}</select><select data-f="visibility" aria-label="Visibility">${['team','assigned','office'].map(v=>`<option value="${v}" ${f.visibility===v?'selected':''}>${({team:'All techs',assigned:'Assigned techs',office:'Office only'})[v]}</option>`).join('')}</select><input data-f="aliases" aria-label="Note labels" placeholder="Note labels, comma separated" value="${esc((f.aliases||[]).join(', '))}"><button class="btn ghost sm" type="button" data-remove-field aria-label="Remove field">Remove</button></div>`;
+  host.innerHTML=c.fields.map(fieldRow).join('');
+  host.addEventListener('click',e=>{if(e.target.matches('[data-remove-field]'))e.target.closest('.access-def').remove();});
+  d.querySelector('#access-add').onclick=()=>host.insertAdjacentHTML('beforeend',fieldRow({type:'text',visibility:'team'}));
+  d.querySelector('#access-config-save').onclick=async()=>{
+    const fields=[...host.querySelectorAll('.access-def')].map(r=>{const f={};r.querySelectorAll('[data-f]').forEach(e=>f[e.dataset.f]=e.value);f.aliases=f.aliases.split(',').map(s=>s.trim()).filter(Boolean);return f;});
+    try{await api('/settings/access-fields',{method:'PUT',body:{fields,team_job_read:d.querySelector('#team-access-read').checked}});toast('Access settings saved');d.close();SCHED_CACHE.clear();}catch(e){toast(e.message);}
+  };
 }
 document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('[data-cp-job],[data-cp-customer]');
@@ -4515,6 +4670,7 @@ async function shrinkImage(file, maxBytes = 300000) {
 }
 async function uploadFileTo(links, file, note) {
   const f = await shrinkImage(file);
+  if (links.job_id) { try { await OPS_UI.scanJobReceipt?.(links.job_id, file, note); } catch (e) { console.warn('Receipt check skipped', e); } }
   const fd = new FormData(); fd.append('file', f, f.name); for (const [k, v] of Object.entries(links)) if (v) fd.append(k, v); if (note) fd.append('note', note);
   const r = await fetch(BASE + '/api/files', { method: 'POST', body: fd, headers: devHdr() });
   const d = await r.json().catch(() => ({}));
@@ -4558,7 +4714,8 @@ async function checklistsPanel(host, jobId) {
     ${cls.map(c => `<details class="ck-card" ${c.status !== 'complete' ? 'open' : ''}><summary><b>${esc(c.display_name || c.name)}</b> <span class="pill ${c.status === 'complete' ? 'ok' : ''}">${c.status === 'complete' ? 'Complete' : 'Open'}</span> <span class="small muted">${c.done}/${c.total}${c.skipped ? ` · ${c.skipped} skipped` : ''}${c.document_ids?.length ? ' · on invoice/proposal' : ''}</span></summary>
       ${c.items.filter(i => i.active).map(i => itemHtml(c, i)).join('') || '<p class="muted small">No items filled in yet for this template.</p>'}
       <div class="row" style="gap:8px;margin-top:8px"><label style="flex:1">Completed by<select data-cby="${c.checklist_id}" data-jc="${c.id}"><option value="">—</option>${[...new Set([...(staff || []).map(t => t.name), c.completed_by].filter(Boolean))].map(n => `<option ${c.completed_by === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>${c.completed_at ? `<span class="small muted">${fmtAt(c.completed_at)}</span>` : ''}</div>
-      <label>Comments<textarea data-cmt="${c.checklist_id}" data-jc="${c.id}" rows="2">${esc(c.comment || '')}</textarea></label></details>`).join('')}
+      <label>Comments<textarea data-cmt="${c.checklist_id}" data-jc="${c.id}" rows="2">${esc(c.comment || '')}</textarea></label>
+      ${admin || ME.role === 'tech' ? `<div class="row noprint" style="margin-top:6px"><button type="button" class="btn ghost sm" data-ckcopy="${c.checklist_id}">Add another copy</button></div>` : ''}</details>`).join('')}
     ${admin || ME.role === 'tech' ? `<div class="ck-picker noprint" id="ckpicker"><div class="row" style="gap:8px;align-items:center"><input id="ckq" placeholder="Add a checklist: search templates…" autocomplete="off" style="flex:1"><button type="button" class="btn ghost sm" id="ckcancel" data-dismiss hidden>Cancel</button></div><div id="ckres" class="ck-pop" hidden></div></div>` : ''}`;
   const redo = () => checklistsPanel(host, jobId);
   host.querySelectorAll('[data-acc]').forEach(b => b.onclick = async () => { try { await post(`/jobs/${jobId}/checklists/suggestions/accept`, b.dataset.acc === 'all' ? { all: true } : { checklist_ids: [+b.dataset.acc] }); toast('Added'); redo(); } catch (e) { toast(e.message); } });
@@ -4574,14 +4731,15 @@ async function checklistsPanel(host, jobId) {
   });
   host.querySelectorAll('[data-skip]').forEach(b => b.onclick = async () => { const [cid, iid] = b.dataset.skip.split(':'); try { await post(`/jobs/${jobId}/checklists/${cid}/items`, { item_id: +iid, job_checklist_id: +b.dataset.skip.split(":")[2], skipped: !b.textContent.includes('✓') }); redo(); } catch (e) { toast(e.message); } });
   host.querySelectorAll('[data-cby]').forEach(s => s.onchange = async () => { await patch(`/jobs/${jobId}/checklists/${s.dataset.cby}`, { completed_by: s.value, job_checklist_id: +s.dataset.jc }); toast('Saved'); });
+  host.querySelectorAll('[data-ckcopy]').forEach(b => b.onclick = async () => { b.disabled = true; try { await post(`/jobs/${jobId}/checklists`, { checklist_id: +b.dataset.ckcopy, another_copy: true }); toast('Copy added'); redo(); } catch (e) { toast(e.message); b.disabled = false; } });
   host.querySelectorAll('[data-cmt]').forEach(t => t.onchange = async () => { await patch(`/jobs/${jobId}/checklists/${t.dataset.cmt}`, { comment: t.value, job_checklist_id: +t.dataset.jc }); toast('Saved'); });
   const q = $('#ckq'), box = $('#ckpicker'), res = $('#ckres'), cancel = $('#ckcancel');
   if (q) {
     const fill = async () => {
       const r = await api(`/checklists?q=${encodeURIComponent(q.value)}`), have = new Set(cls.map(c => c.checklist_id));
-      res.innerHTML = r.filter(t => !have.has(t.id)).slice(0, 12).map(t => `<div class="row" style="gap:8px;margin:3px 0"><span style="flex:1">${esc(t.name)} <span class="small muted">${t.items_pending ? `${t.expected_item_count || 0} items (not filled in)` : t.item_count + ' items'}${t.applies_to_types.length ? ' · ' + esc(t.applies_to_types.join(', ')) : ''}</span></span><button class="btn sm" data-add="${t.id}">Add</button></div>`).join('') || '<p class="small muted">No match — keep typing or Cancel</p>';
+      res.innerHTML = r.slice(0, 12).map(t => `<div class="row" style="gap:8px;margin:3px 0"><span style="flex:1">${esc(t.name)} <span class="small muted">${t.items_pending ? `${t.expected_item_count || 0} items (not filled in)` : t.item_count + ' items'}${t.applies_to_types.length ? ' · ' + esc(t.applies_to_types.join(', ')) : ''}${have.has(t.id) ? ' · already on this job' : ''}</span></span>${have.has(t.id) ? `<button class="btn ghost sm" data-add="${t.id}" data-copy="1">Add another copy</button>` : `<button class="btn sm" data-add="${t.id}">Add</button>`}</div>`).join('') || '<p class="small muted">No match — keep typing or Cancel</p>';
       res.hidden = false; cancel.hidden = false;
-      res.querySelectorAll('[data-add]').forEach(b => b.onclick = async ev => { ev.stopPropagation(); await post(`/jobs/${jobId}/checklists`, { checklist_id: +b.dataset.add }); redo(); });
+      res.querySelectorAll('[data-add]').forEach(b => b.onclick = async ev => { ev.stopPropagation(); await post(`/jobs/${jobId}/checklists`, { checklist_id: +b.dataset.add, ...(b.dataset.copy ? { another_copy: true } : {}) }); redo(); });
     };
     const openPicker = () => {
       if (box._open) return;

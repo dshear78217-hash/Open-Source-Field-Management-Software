@@ -225,9 +225,9 @@ export async function returnPay(env, token, params = {}) {
   try {
     if (s.provider === 'paypal' && params.token && JSON.parse(s.provider_refs || '[]').includes(params.token)) ev = await paypal.capture(env, cfg, params.token, `PS${s.id}-cap`);
     if (s.provider === 'helcim' && params.transaction_id) {
-      const t = await helcim.getTransaction(env, params.transaction_id);
-      ev = helcim.txEvent(t);
-      if (ev.type === 'payment_succeeded' && cents(ev.amount) !== cents(s.amount)) ev = { ...ev, type: 'ignored', status_detail: 'amount does not match this link' };
+      // A browser-return transaction ID alone cannot prove checkout ownership.
+      // Keep it pending until the office reconciles the provider transaction against the session.
+      return { state: 'pending', detail: 'Payment provider confirmation is pending office reconciliation.' };
     }
   } catch (e) { return { state: 'pending', detail: redact(e.message, 120) }; }
   if (ev) { ev.session_ref = 'PS' + s.id; ev.mode = s.mode; await applyEvent(env, ev); }
@@ -280,15 +280,18 @@ export async function applyEvent(env, ev) {
   const mode = s ? s.mode : (ev.mode || null);
   const ins = await env.DB.prepare('INSERT OR IGNORE INTO payment_events (provider,event_id,type,session_id,mode,detail) VALUES (?,?,?,?,?,?)')
     .bind(ev.provider, String(ev.event_id), ev.type, s?.id ?? null, mode, redact(ev.status_detail)).run();
-  if (!ins.meta?.changes) return { result: 'duplicate' };
-  const evRow = await one(env, 'SELECT id FROM payment_events WHERE provider=? AND event_id=?', ev.provider, String(ev.event_id));
-  const note = async (txt, extra = {}) => { await env.DB.prepare('UPDATE payment_events SET detail=?, payment_id=coalesce(?,payment_id) WHERE id=?').bind(redact(txt), extra.payment_id ?? null, evRow.id).run(); };
+  const evRow = await one(env, 'SELECT id,applied_at FROM payment_events WHERE provider=? AND event_id=?', ev.provider, String(ev.event_id));
+  if (!ins.meta?.changes && (ev.type !== 'payment_succeeded' || evRow?.applied_at)) return { result: 'duplicate' };
+  const note = async (txt, extra = {}) => { await env.DB.prepare("UPDATE payment_events SET detail=?, payment_id=coalesce(?,payment_id), applied_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?").bind(redact(txt), extra.payment_id ?? null, evRow.id).run(); };
   const actor = ACTOR(ev.provider), ctx = { via: 'payments' };
 
   if (ev.type === 'payment_succeeded') {
     if (!s) { await note(`unmatched payment ${ev.provider_payment_id || ''}: no payment link found; record it by hand if it belongs to an invoice`); return { result: 'unmatched' }; }
     if (ev.mode && ev.mode !== s.mode) { await note(`mode mismatch: ${ev.mode} event for a ${s.mode} link; not applied`); return { result: 'mode_mismatch' }; }
-    const amt = ev.amount != null ? Math.round(ev.amount * 100) / 100 : s.amount;
+    if (!ev.provider_payment_id || !Number.isFinite(Number(ev.amount)) || Number(ev.amount)<=0 || String(ev.currency || '').toLowerCase()!==String(s.currency || 'usd').toLowerCase()) {
+      await note('Payment requires review: missing identity, invalid amount or currency mismatch'); return {result:'review_required'};
+    }
+    const amt = Math.round(ev.amount * 100) / 100;
     const sessStatus = cents(amt) < cents(s.amount) ? 'partial' : 'succeeded';
     if (s.mode === 'test') {
       await env.DB.prepare('UPDATE payment_sessions SET status=?, wallet=? WHERE id=?').bind(sessStatus, ev.wallet || 'card', s.id).run();
@@ -299,7 +302,15 @@ export async function applyEvent(env, ev) {
     const d = await one(env, 'SELECT id, number, status, customer_id FROM documents WHERE id=?', s.document_id);
     const p = await env.DB.prepare(`INSERT OR IGNORE INTO payments (document_id,customer_id,amount,method,reference,paid_at,recorded_by,provider,provider_payment_id,session_id,wallet,mode,status,currency)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,'live','succeeded',?)`).bind(d.id, d.customer_id, amt, 'card', ev.provider_payment_id || null, azDate(), 'payments:' + ev.provider, ev.provider, ev.provider_payment_id || null, s.id, ev.wallet || 'card', ev.currency || 'usd').run();
-    if (!p.meta?.changes) { await note('payment already recorded (same provider payment id)'); return { result: 'duplicate_payment' }; }
+    if (!p.meta?.changes) {
+      const prior=await one(env,'SELECT id,document_id,session_id FROM payments WHERE provider=? AND provider_payment_id=?', ev.provider, ev.provider_payment_id);
+      if (prior?.document_id===d.id && prior.session_id===s.id) {
+        await env.DB.prepare('UPDATE payment_sessions SET status=?,wallet=? WHERE id=?').bind(sessStatus,ev.wallet||'card',s.id).run();
+        await recompute(env,d.id,d.status);
+        await note('payment already recorded; session reconciled',{payment_id:prior.id});
+      } else await note('payment already recorded on a different session; review required');
+      return { result: 'duplicate_payment' };
+    }
     const pay = await one(env, 'SELECT id FROM payments WHERE provider=? AND provider_payment_id IS ? ORDER BY id DESC LIMIT 1', ev.provider, ev.provider_payment_id || null);
     await env.DB.prepare('UPDATE payment_sessions SET status=?, wallet=? WHERE id=?').bind(sessStatus, ev.wallet || 'card', s.id).run();
     const r = await recompute(env, d.id, d.status);

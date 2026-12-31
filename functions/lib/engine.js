@@ -50,7 +50,13 @@ async function setStatus(env, job, status, pt, note) {
 /** Process one GPS point. pt = {truck_id, lat, lng, speed_mph, heading, at, source, kind, raw} */
 export async function processPoint(env, pt, settings) {
   settings = settings || await getSettings(env);
-  pt.at = pt.at || new Date().toISOString();
+  const stamp = Date.parse(pt.at || '');
+  if (!Number.isFinite(stamp) || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lng) || Math.abs(pt.lat)>90 || Math.abs(pt.lng)>180)
+    return [{ skipped: 'Invalid or missing GPS timestamp/coordinates' }];
+  pt.at = new Date(stamp).toISOString();
+  const prev = await env.DB.prepare('SELECT at FROM truck_positions WHERE truck_id=?').bind(pt.truck_id).first();
+  if (pt.source !== 'simulator' && (stamp < Date.now()-5*60e3 || stamp > Date.now()+60e3 || (prev && stamp <= Date.parse(prev.at))))
+    return [{ skipped: 'Stale, duplicate or out-of-order GPS sample' }];
   pt.speed_mph = Number(pt.speed_mph || 0);
   const actions = [];
   await env.DB.batch([
@@ -146,7 +152,7 @@ export function parseRevealEvents(body) {
     const alert = e.AlertType ?? e.alertType ?? e.EventType ?? e.eventType ?? null;
     return { vehicle: vehicle != null ? String(vehicle) : null, lat: Number(lat), lng: Number(lng),
       speed_mph: Number(e.Speed ?? e.speed ?? e.SpeedMph ?? 0), heading: e.Heading ?? e.heading ?? null,
-      at: e.UpdateUTC ?? e.updateUtc ?? e.EventDateTime ?? e.eventDateTime ?? e.at ?? new Date().toISOString(),
+      at: e.UpdateUTC ?? e.updateUtc ?? e.EventDateTime ?? e.eventDateTime ?? e.at ?? null,
       kind: alert ? `alert:${alert}` : 'gps', raw: e };
   }).filter(p => p.vehicle && Number.isFinite(p.lat) && Number.isFinite(p.lng));
 }

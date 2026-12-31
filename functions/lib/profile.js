@@ -54,6 +54,7 @@ async function pricingHint(env, c, member) {
 }
 export async function getProfile(env, actor, { id }) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech') throw err('Customer-wide records are office only; open the assigned job for site details', 403);
   const c = await one(env, 'SELECT * FROM customers WHERE id=?', id);
   if (!c) throw err('Customer not found', 404);
   const { promoteProfileNotes } = await import('./notes-hub.js');
@@ -108,6 +109,7 @@ export async function getProfile(env, actor, { id }) {
 const KINDS = ['job', 'call', 'note', 'invoice', 'payment', 'flag', 'message', 'photo'];
 export async function timeline(env, actor, { id, types, q, limit }) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech') throw err('Customer-wide records are office only; open the assigned job for site details', 403);
   const want = new Set((types ? String(types).split(',') : KINDS).filter(k => KINDS.includes(k)));
   const tech = isTech(actor), ev = [];
   const push = (at, type, title, body, extra = {}) => ev.push({ at, type, title, body, ...extra });

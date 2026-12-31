@@ -201,6 +201,12 @@ A job with a pending unscheduled visit appears in the active Service Queue regar
 - When a previously merged visit is first adopted and the same request creates another appointment in that window, a technician assigned only to the new appointment moves to that new visit, provided the adopted visit also lists its technicians. Job-level technicians are unchanged. Dry runs report this as techs_moved. Send both appointments together.
 - Requires add-only migration 0047_job_visit_wex_id.sql. GET /jobs/{id} returns visits[].wex_id. GET /jobs?label=OVERTIME%20CALL filters by job label; the Jobs page offers the same filter.
 
+### WEX-match import cleanup (v40.30.2)
+- Note bodies: the WEX import removes import-added wrapper text and keeps only the WEX note text, the same way it already drops "[proposal]" prefixes and "Appt. M/D/YYYY h:mm am - h:mm pm MST:" headers. Removed: a trailing "(WEX: created ..., modified ...)"; a leading "[WEX capture note: ...]"; date/type prefixes such as "12/08 Initial Call:", "12/10 Initial Call (Name 9:09am):", "12/09/2026 11:18 am MST Initial Call (Name):", "12/16/2026 Job note:", "Job, 12/09/2026 10:28 am MST by Name (...):", "12/14 Name (Work Flow) invoice:", "Invoice note 12/18/2026 3:49 PM (Name):", "Invoice note (updated ...):", "Invoice note, 12/22/2026, modified 12/23/2026:", "Job note ...", "Customer note 07/27/2023 (modified ...):"; "Initial Call 12/14/2026:" (and the "Appt. ... MST:" header that follows it); "Job note / Part Order flag (...):"; "Customer note banner:"; "WEX checklist:" / "WEX checklist (...):" at the start of each line; "WEX attachments:". A wrapper is only removed when real text remains. Send the plain WEX text; do not add these wrappers.
+- Invoice and proposal document notes (`invoices[].notes`, `estimates[].notes` / proposals): generated header lines "WEX invoice I-...: ..." and "WEX proposal P-...: ..." are removed wherever they start a line, including repeats. If nothing but the header was sent, the document notes are left unchanged.
+- Equipment: a unit is matched by `wex_id` first. If that `wex_id` belongs to a merged duplicate (inactive), the kept active unit on the same location is used. Otherwise the import matches an active unit already on the same location by serial, or by model when there is no serial (by label when both serial and model are blank). Send one equipment record per physical unit per location, not one per job; use `job_wex_ids` to link it to each job.
+- Job types: `jobs[].type`, `jobs[].job_type` and `jobs[].label` also accept CANCELLED (or CANCELED), NO CHARGE, LOW PRIORITY and PORTABLE PICKUP (case-insensitive). They are stored as `jobs.type = repair` with that `jobs.label`, and appear in the Jobs page job type filter and `GET /jobs?label=`. Existing jobs were not relabeled.
+
 ### Schedule card and customer profile contacts (v40.27.0)
 - Schedule cards, schedule lists and technician day cards show one phone number, in this order: tenant, maintenance contact, property manager, main contact. The tenant number comes from the job's tenant_phone, saved tenant contacts, or an explicitly labeled tenant number in that job's notes.
 - A small suffix identifies the number: -tenant, -maintenance, -manager or -homeowner. The main customer's role can be saved in customers.main_contact_role. Otherwise, customer_type property_manager means manager and residential means homeowner (unless the residential type was only guessed from the name). Commercial and unknown types have no suffix.
@@ -220,6 +226,23 @@ These fields require migration 0045_plan_service_windows.sql. Until it is applie
     {"plans":[{"wex_id":"PLAN-100","customer_wex_id":"CUST-100","plan_name":"PPP","start_date":"2026-12-01","windows":[{"start_month":3,"end_month":4},{"start_month":11,"end_month":1}],"annual_price":298,"contract_total":149,"billing_terms":"annual"}]}
 
     {"plans":[{"wex_id":"PLAN-100","customer_wex_id":"CUST-100","plan_name":"PPP","status":"cancelled","cancelled_at":"2026-12-20"}]}
+
+### Maintenance plan details from WEX (v40.31.0)
+Requires migration 0050_wex_checklist_plan_gaps.sql. These optional fields are accepted on each `plans[]` (or `agreements[]`) entry of `POST /api/v1/import/wex`. Omitted or empty values leave the stored value unchanged; the import never blanks them.
+- `plan_notes` (aliases `notes`, `description`): the WEX plan description or notes, text up to 8000 characters. HTML tags are removed.
+- `contract_terms`: WEX contract terms text, up to 20000 characters. HTML tags are removed.
+- `visit_count` (alias `visits_included`): visits included in the plan, whole number 0-1000.
+- `visits_remaining` (alias `remaining_visits`): visits still left, whole number 0-1000.
+- `payments_applied`: amount paid toward the plan, non-negative number.
+- `remaining_balance` (alias `contract_balance`): WEX contract balance, non-negative number.
+- `billing_terms` / `billing_frequency` already existed (v40.26.0) and are unchanged.
+These do not change `visits_per_year`, prices, scheduling or plan status. Plan reads (`GET /agreements`, customer profile agreements) return the new columns. The office can edit them, plus billing terms, with `POST /plans/{id}` and body `{ "wex_details": { "billing_terms": "annual", "plan_notes": "...", "contract_terms": "...", "visit_count": 2, "visits_remaining": 1, "payments_applied": 199, "remaining_balance": 0 } }`; an empty string clears that field. The plan cards on the customer page and the Maintenance plans page show the fields and an **Edit plan details** form for the office.
+
+```json
+{ "dry_run": true, "plans": [{ "wex_id": "PLAN-100", "customer_wex_id": "CUST-100", "plan_name": "PPP",
+  "billing_terms": "one_time", "plan_notes": "Two system inspections per year.", "contract_terms": "Agreements are 1 year periods.",
+  "visit_count": 2, "visits_remaining": 1, "payments_applied": 199, "remaining_balance": 0 }] }
+```
 
 ### Plan history, future plans and expiration (v40.24.0)
 Give every WEX plan, including renewals, its own wex_id. Different wex_id values create separate plans even when the customer and plan name are the same. A customer can have only one currently active plan, and any number of expired or upcoming plans.
@@ -278,6 +301,21 @@ A job can have several instances of the same checklist template. Send a distinct
 - Without wex_id, FSM retains the previous job + template behavior.
 - Existing checklists may have a legacy identifier such as CK-10002-... Keep sending that existing identifier for the original instance. Sending a different identifier creates another instance and returns a legacy_checklist_exists warning.
 - Creating additional instances requires migration 0044_checklist_instances.sql. Before that migration, existing checklists can still be updated, and a request that would create an additional instance returns a validation error and writes nothing.
+
+
+### Checklist copies and imported completion (v40.31.0)
+Requires migration 0050_wex_checklist_plan_gaps.sql (adds job_checklists.imported_status).
+- Copies: a job can hold more than one copy of the same checklist template. In the app, each checklist on a job has an **Add another copy** button, and the template picker offers **Add another copy** for a template already on the job (`POST /jobs/{id}/checklists` with `checklist_id` and `another_copy: true`). Copies are labeled #1, #2, ... in the order they were added. A copy added in the app gets its own identifier `FSM-COPY-<uuid>` in `wex_id`.
+- Import: unchanged keying. Each copy is its own `checklists[]` entry with its own `wex_id`; a new `wex_id` on a job that already has that template creates another copy.
+- Imported completion: `checklists[].status` (alias `wex_status`) is now saved on the instance as `imported_status`. `complete`, `completed` and `done` save `complete`; `incomplete`, `open`, `not complete` and `in progress` save `incomplete`. Other or missing values leave it unchanged.
+- An instance whose `imported_status` is `complete` shows **Complete**, even when the FSM template has extra items that WEX never answered (for example Proposal Checklists). An instance marked `incomplete` in WEX, and every checklist filled out in the app, still uses the item rule: complete only when every required item (or every item, if none is required) is answered or skipped. Reading checklists returns `imported_status`.
+
+```json
+{ "dry_run": true, "checklists": [
+  { "wex_id": "CK-1000003", "job_wex_id": "JOB-10003", "template_name": "Proposal Checklist", "status": "complete" },
+  { "wex_id": "CK-10003-PROPOSAL-CHECKLIST", "job_wex_id": "JOB-10003", "template_name": "Proposal Checklist", "status": "complete" }
+] }
+```
 
 Answers can use the existing checklists[].items[], nested checklists[].checklist_results[], top-level checklist_results[] with checklist_wex_id on each answer, or a top-level checklist_results object keyed by checklist wex_id. Each answer identifies the template item with item (label), item_id (FSM checklist item id), template_item_wex_id, or position.
 
@@ -676,3 +714,31 @@ Files are **staff-only by default** (`customer_visible` = false). A file shows u
   is only created by the office when it presents or sends.
 - Sending, presenting, paying, recording payments, finalizing and voiding stay **office only**: agents get 403 on `email-send`, `mark`, `payments`,
   `finalize` and `void`.
+
+### Evaporative Cooler Installation Checklist items (v40.31.0, migration 0051)
+
+Template 12, `Evaporative Cooler Installation Checklist` (`CT-EVAPORATIVE-COOLER-INSTALLATION-CHECKLIST`), now has the 15 items WEX has. Migration 0051 added the two that were missing, at the end in WEX order:
+
+- item id `530`, position 13, `Equipment Information`, checkbox
+- item id `531`, position 14, `Before and After Pictures`, dropdown, options `["Entered in Attachments"]`
+
+Neither item has a `wex_id`, so an import targets them by `item_id` (or `id`) or by the exact `item` label. Existing items 436-448, their answers, and checklist statuses were not changed. Example for job #10004 (`job_checklist` 25):
+
+```json
+{
+  "dry_run": true,
+  "update_only": true,
+  "checklists": [
+    {
+      "wex_id": "CK-10004-EVAPORATIVE-COOLER-INSTALLATION",
+      "job_wex_id": "JOB-10004",
+      "template_name": "Evaporative Cooler Installation Checklist",
+      "status": "complete",
+      "items": [
+        {"item_id": 530, "item": "Equipment Information", "checked": true},
+        {"item_id": 531, "item": "Before and After Pictures", "checked": true, "value": "Entered in Attachments"}
+      ]
+    }
+  ]
+}
+```

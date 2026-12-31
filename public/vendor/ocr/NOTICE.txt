@@ -1,0 +1,1 @@
+Local OCR assets: Tesseract.js 6.0.1, tesseract.js-core 6.0.0, @tesseract.js-data/eng 1.0.0 (package metadata says MIT; underlying Tesseract trained data distributed by the Tesseract project). Source: npm release tarballs. Tesseract code and core license notices included. English best-int traineddata. No CDN calls are needed; load on demand.

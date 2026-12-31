@@ -102,7 +102,7 @@ console.log('payments-adapters');
   assert.equal((await PAY.status(env, office)).surcharge_enabled, false); ok('new surcharge switch off by default');
 }
 // ---------- per adapter ----------
-async function flow(p, { pub = {}, mockCreate, mockRefund, payEvent, refundEvent, extra }) {
+async function flow(p, { pub = {}, mockCreate, mockRefund, payEvent, refundEvent, extra, reviewOnly = false }) {
   reset(); await useProvider(p, 'live', pub); if (p === 'paypal') pp();
   const id = newInvoice(100);
   mockCreate(1);
@@ -118,6 +118,7 @@ async function flow(p, { pub = {}, mockCreate, mockRefund, payEvent, refundEvent
   await tamperCheck(p, b1.body); assert.equal(payCount(id), 0); ok(`${p}: verifyWebhook rejects tampered/unsigned`);
   const r1 = b1.viaReturn ? await b1.viaReturn(tokenOf(l1.session_id)) : await hook(p, b1.body, await sign[p](b1.body));
   if (!b1.viaReturn) assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  if (reviewOnly) { assert.equal(payCount(id), 0); assert.equal(docStatus(id), 'final'); ok(`${p}: unverified amount or checkout binding requires review; no automatic posting`); return; }
   assert.equal(payCount(id), 1); assert.equal(docStatus(id), 'partial'); ok(`${p}: valid event applied -> payments row, status partial`);
   const dup = await hook(p, b1.dupBody || b1.body, await sign[p](b1.dupBody || b1.body)); assert.equal(dup.status, 200); assert.equal(payCount(id), 1); ok(`${p}: second delivery is a no-op (idempotent)`);
   const prow = db.prepare('SELECT * FROM payments WHERE document_id=?').get(id);
@@ -191,17 +192,17 @@ await flow('authorizenet', { pub: { authorize_net_api_login_id: 'fakeLogin' },
   extra: { check: (c, view) => { const b = JSON.parse(c.body).getHostedPaymentPageRequest; assert.equal(b.transactionRequest.transactionType, 'authCaptureTransaction'); assert.equal(b.transactionRequest.amount, '40.00'); assert.equal(view.post.action, 'https://accept.authorize.net/payment/payment'); assert.equal(view.post.fields.token, 'HOSTEDTOKEN'); ok('authorizenet: Accept Hosted token posted to the hosted page; no wallets advertised'); } },
 });
 // Clover
-await flow('clover', { pub: { clover_merchant_id: 'MFAKE' },
+await flow('clover', { reviewOnly: true, pub: { clover_merchant_id: 'MFAKE' },
   mockCreate: n => on(u => u.endsWith('/invoicingcheckoutservice/v1/checkouts'), () => ({ href: 'https://sandbox.dev.clover.com/checkout/fake' + n, checkoutSessionId: 'CS' + n + '-' + Math.random(), expirationTime: Date.now() + 900000 })),
   payEvent: (sid, amt, n) => { const cs = db.prepare('SELECT provider_session_id p FROM payment_sessions WHERE id=?').get(sid).p; return { body: JSON.stringify({ createdTime: Date.now(), message: 'Approved for ' + amt * 100, status: 'APPROVED', type: 'PAYMENT', id: 'CP' + n, merchantId: 'MFAKE', data: cs }) }; },
   extra: { check: c => { const b = JSON.parse(c.body); assert.equal(b.shoppingCart.lineItems[0].price, 4000); assert.equal(c.init.headers['X-Clover-Merchant-Id'], 'MFAKE'); assert.match(c.url, /apisandbox\.dev\.clover\.com|api\.clover\.com/); ok('clover: Hosted Checkout session request; wallets not advertised (unconfirmed)'); } },
 });
 // Helcim
-await flow('helcim', {
+await flow('helcim', { reviewOnly: true,
   mockCreate: n => on(u => u.endsWith('/v2/helcim-pay/initialize'), () => ({ checkoutToken: 'ct' + n, secretToken: 'st' + n })),
   mockRefund: () => on(u => u.endsWith('/v2/payment/refund'), (u, b, i) => { assert.ok(i.headers['idempotency-key'].length >= 25); return { transactionId: 'H9', status: 'APPROVED', amount: JSON.parse(b).amount }; }),
   payEvent: (sid, amt, n) => { on(u => u.endsWith('/v2/card-transactions/H' + n), () => ({ transactionId: 'H' + n, amount: amt, currency: 'USD', status: 'APPROVED', type: 'purchase', cardType: 'VI' }));
-    return { body: JSON.stringify({ id: 'H' + n, type: 'cardTransaction' }), viaReturn: async tok => { const r = await PAY.returnPay(env, tok, { transaction_id: 'H' + n }); assert.equal(r.state, 'paid'); } }; },
+    return { body: JSON.stringify({ id: 'H' + n, type: 'cardTransaction' }), viaReturn: async tok => { const r = await PAY.returnPay(env, tok, { transaction_id: 'H' + n }); assert.equal(r.state, 'pending'); } }; },
   refundEvent: () => { on(u => u.endsWith('/v2/card-transactions/H9'), () => ({ transactionId: 'H9', amount: 10, status: 'APPROVED', type: 'refund', originalTransactionId: 'H1' })); return JSON.stringify({ id: 'H9', type: 'cardTransaction' }); },
   extra: { check: (c, view) => { const b = JSON.parse(c.body); assert.equal(b.paymentType, 'purchase'); assert.equal(b.amount, 40); assert.deepEqual(b.digitalWallet, { 'google-pay': 1 }); assert.equal(view.iframe.script, 'https://secure.helcim.app/helcim-pay/services/start.js'); ok('helcim: HelcimPay.js initialize with Google Pay; Apple Pay not advertised'); } },
 });

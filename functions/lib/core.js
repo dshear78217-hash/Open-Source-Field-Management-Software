@@ -1,3 +1,4 @@
+import { reconcileDocumentStock, reconcileJobStock } from './invoice-stock.js';
 import { jobFacetCounts } from './job-facets.js';
 import { isOverdue, daysOverdue } from './overdue.js';
 import { tenantPhoneFromNotes } from './contact-roles.js';
@@ -32,7 +33,7 @@ export { num, isIsoDay, isAzTime, reqStr, optStr, moneyCents, parseTaxRate };
 
 export const JOB_TYPES = ['repair', 'maintenance', 'install', 'swamp_cooler', 'water_heater', 'emergency'];
 export const PRIORITIES = ['low', 'normal', 'high', 'emergency'];
-export const LABELS = ['SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM SWITCHOVER', 'CALLBACK', 'PROPOSAL', 'INSTALL', 'MAINTENANCE', 'SWAMP COOLER', 'WATER HEATER', 'EMERGENCY CALL', 'EMERGENCY SERVICE CALL', 'OVERTIME CALL', 'FOLLOW UP', 'WARRANTY', 'ON CALL', 'RETURN WITH PART', 'MEASURE DUCT'];
+export const LABELS = ['SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM SWITCHOVER', 'CALLBACK', 'PROPOSAL', 'INSTALL', 'MAINTENANCE', 'SWAMP COOLER', 'WATER HEATER', 'EMERGENCY CALL', 'EMERGENCY SERVICE CALL', 'OVERTIME CALL', 'FOLLOW UP', 'WARRANTY', 'ON CALL', 'RETURN WITH PART', 'MEASURE DUCT', 'CANCELLED', 'NO CHARGE', 'LOW PRIORITY', 'PORTABLE PICKUP'];
 /** Labels a NEW job may use (v30): no CALLBACK (visit type) and no ON CALL (schedule indicator). LABELS stays the display list. */
 export const CREATE_LABELS = LABELS.filter(l => l !== 'ON CALL');
 const TYPE_LABEL = { repair: 'SERVICE CALL', maintenance: 'MAINTENANCE', install: 'INSTALL', swamp_cooler: 'SWAMP COOLER', water_heater: 'WATER HEATER', emergency: 'EMERGENCY CALL' };
@@ -166,6 +167,15 @@ export async function techAssignedToJob(env, actor, jobId) {
   if (!jobId) return false;
   return !!(await one(env, `SELECT 1 x FROM jobs j WHERE j.id=?2 AND ${TECH_JOB_SQL('j')}`, actor.id, jobId));
 }
+// Operational reads can be team-wide without granting changes to another tech's job.
+async function teamJobRead(env) {
+  const row=await one(env,"SELECT value FROM settings WHERE key='access_fields'");
+  try { return !row || JSON.parse(row.value).team_job_read!==false; } catch {return false;}
+}
+export async function techCanReadJob(env,actor,jobId) {
+  if(actor.type!=='user'||actor.role!=='tech')return false;
+  return (await teamJobRead(env)) ? !!(await one(env,'SELECT 1 x FROM jobs WHERE id=?',jobId)) : techAssignedToJob(env,actor,jobId);
+}
 /** Edit history with access control. Office admins and agent keys (read scope) see any entity's history.
  *  Techs may only read the edit history of jobs they are assigned to; customer and invoice/estimate edit history
  *  (which can include before/after gate/access codes and money changes) is office-only. */
@@ -282,6 +292,7 @@ export async function listCustomers(env, actor, a = {}) {
 }
 export async function getCustomer(env, actor, { id }) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech') throw err('Customer-wide records are office only; open the assigned job for site details', 403);
   let c = await one(env, 'SELECT * FROM customers WHERE id=?', id);
   if (!c) throw err('Customer not found', 404);
   if (c.notes && String(c.notes).trim()) {
@@ -584,6 +595,23 @@ export async function attachContacts(env, jobs) {
 }
 
 const VISIT_TECH_SQL = 'j.id IN (SELECT v.job_id FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.deleted_at IS NULL AND vt.user_id = ?)';
+async function applyTechFieldVisibility(env,actor,jobs) {
+  if(!isTechActor(actor))return jobs;
+  const r=await one(env,"SELECT value FROM settings WHERE key='access_fields'");
+  if(!r)return jobs;
+  let fields;try{fields=JSON.parse(r.value).fields;}catch{fields=[];}
+  if(!Array.isArray(fields))return jobs;
+  for(const j of jobs){
+    const assigned=j.tech_id===actor.id||(j.techs||[]).some(t=>t.id===actor.id)||(j.visits||[]).some(v=>(v.techs||[]).some(t=>t.id===actor.id));
+    const allowed=k=>fields.some(f=>f.key===k&&(f.visibility==='team'||(f.visibility==='assigned'&&assigned)));
+    if(!allowed('gate_code')){j.gate_code=null;if(j.access)j.access.gate_code=null;}
+    if(!allowed('access_code')){j.access_code=null;j.loc_access_code=null;if(j.access)j.access.location_code=null;}
+    if(!allowed('access_notes')){j.access_notes=null;j.loc_access_notes=null;if(j.access)j.access.notes=null;}
+    if(j.access)j.access.code=j.access_code||j.loc_access_code||j.gate_code||null;
+    if(!allowed('tenant_phone')){j.tenant_phone=null;j.note_tenant_phone=null;}
+  }
+  return jobs;
+}
 async function withVisits(env, jobs) { await ensureLegacyVisits(env, jobs); return attachVisits(env, jobs); }
 /** Keep completed jobs whose non-void invoices (if any) total $0. Adds invoice_count / invoice_total / unbilled_reason for the list. */
 async function onlyUnbilled(env, rows, limit) {
@@ -592,7 +620,7 @@ async function onlyUnbilled(env, rows, limit) {
   const out = [];
   for (let i = 0; i < rows.length && out.length < limit; i += 80) {
     const chunk = rows.slice(i, i + 80), ids = chunk.map(r => r.id);
-    const docs = await all(env, `SELECT d.id, d.job_id, d.status, d.pay_method, d.tax_rate, d.discount_type, d.discount_value, ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
+    const docs = await all(env, `SELECT d.id, d.job_id, d.status, d.pay_method, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value, ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
       FROM documents d WHERE d.kind='invoice' AND d.status != 'void' AND d.job_id IN (${ids.map(() => '?').join(',')})`, ...ids);
     const by = {};
     for (const d of docs) (by[d.job_id] ||= []).push(totalsFromCents(d, d, wf.card_surcharge_pct, 0).total);
@@ -628,7 +656,7 @@ export async function listJobs(env, actor, a = {}) {
     w.push("j.status = 'complete'");
   }
   if (a.q) { const raw = String(a.q).trim(); const q = `%${raw}%`; const digits = raw.replace(/\D/g, ''); w.push('(c.name LIKE ? OR j.summary LIKE ? OR l.address LIKE ? OR l.unit LIKE ? OR j.job_number LIKE ? OR (? != "" AND j.job_number = ?))'); b.push(q, q, q, q, q, raw.toUpperCase(), raw.toUpperCase().startsWith('J-') ? raw.toUpperCase() : ('J-' + digits)); }
-  if (actor.type === 'user' && actor.role === 'tech') { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(actor.id, actor.id, actor.id); }
+  if (actor.type === 'user' && actor.role === 'tech' && !(await teamJobRead(env))) { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(actor.id, actor.id, actor.id); }
   if (LS.hasListOptions(a)) {
     const range = LS.dateRange(a);
     if (range.active) {
@@ -655,24 +683,24 @@ export async function listJobs(env, actor, a = {}) {
         pg = LS.clampPage(a, total);
         rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${pg.limit} OFFSET ${pg.offset}`, ...b)).map(decorate);
       }
-      const envl = LS.envelope(await withVisits(env, await attachContacts(env, rows)), total, pg, range);
+      const envl = LS.envelope(await applyTechFieldVisibility(env,actor,await withVisits(env, await attachContacts(env, rows))), total, pg, range);
       if (a.facets === '1' || a.facets === 1 || a.facets === true) envl.facets = await jobFacetCounts(env, actor, a, { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL: LS.JOB_LABEL_SQL });
       return envl;
     }
     let rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
     if (unbilled) rows = await onlyUnbilled(env, rows, Math.min(Math.max(+a.limit || 500, 1), 1000));
-    return withVisits(env, await attachContacts(env, rows));
+    return applyTechFieldVisibility(env,actor,await withVisits(env, await attachContacts(env, rows)));
   }
   let rows = (await all(env, `${JOB_SELECT} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${from || to || a.tech_id ? 'j.scheduled_start, j.id' : LS.JOB_SORTS.work_desc} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
   if (unbilled) rows = await onlyUnbilled(env, rows, Math.min(Math.max(+a.limit || 500, 1), 1000));
-  return withVisits(env, await attachContacts(env, rows));
+  return applyTechFieldVisibility(env,actor,await withVisits(env, await attachContacts(env, rows)));
 }
 export async function getJob(env, actor, { id }) {
   must(actor, 'read');
   const j = await one(env, `${JOB_SELECT} WHERE j.id=?`, id);
   if (!j) throw err('Job not found', 404);
-  if (actor.type === 'user' && actor.role === 'tech' && j.tech_id !== actor.id && !(await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', id, actor.id))
-    && !(await one(env, 'SELECT 1 x FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.job_id=? AND vt.user_id=? AND v.deleted_at IS NULL', id, actor.id))) throw err('Not your job', 403);
+  const covering = isTechActor(actor) && !(await techAssignedToJob(env,actor,id));
+  if (covering && !(await techCanReadJob(env,actor,id))) throw err('Not your job',403);
   decorate(j);
   await attachContacts(env, [j]);
   await ensureLegacyVisits(env, [j]);
@@ -682,7 +710,7 @@ export async function getJob(env, actor, { id }) {
   j.events = await all(env, `SELECT e.*, u.name user FROM job_events e LEFT JOIN users u ON u.id=e.user_id WHERE job_id=? ORDER BY at, e.id`, id);
   j.equipment = j.location_id ? await all(env, 'SELECT * FROM equipment WHERE location_id=?', j.location_id) : [];
   const wf = await getWorkflow(env);
-  j.documents = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,d.visit_id,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,
+  j.documents = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,d.visit_id,d.pay_method,d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot,d.discount_type,d.discount_value,
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c,
       coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=d.id),0) paid
     FROM documents d WHERE d.job_id=? ORDER BY d.id`, id);
@@ -735,6 +763,11 @@ export async function getJob(env, actor, { id }) {
   j.progress = progress(j, j.documents, wf.show_purchase_order);
   const s = await getSettings(env);
   j.geofence = { radius_m: j.geofence_radius_m || j.location_radius_m || s.default_radius_m, default_radius_m: s.default_radius_m, location_id: j.location_id || null };
+  if(covering) {
+    j.documents=[]; j.money_summary=null; j.history={rows:[],count:0,last:null};
+    j.covering=true;
+  }
+  await applyTechFieldVisibility(env,actor,[j]);
   return j;
 }
 /** On call is a schedule indicator (Settings → On-call schedule) and cannot be a job's type. Callback can (v40.22). */
@@ -1071,8 +1104,10 @@ export async function getSchedule(env, actor, a = {}) {
   const date = a.date || azToday();
   const techs = await listTechs(env, actor);
   // One block per active visit on this day (a multi-visit job can show several blocks, on other days too).
+  const team=actor.type==='user'&&actor.role==='tech'&&await teamJobRead(env);
   const jobs = visitBlocks(await listJobs(env, actor, { date }), date)
-    .filter(j => !(actor.type === 'user' && actor.role === 'tech') || j.tech_id === actor.id || (j.techs || []).some(t => t.id === actor.id) || j.job_tech_id === actor.id);
+    .filter(j => team || !(actor.type === 'user' && actor.role === 'tech') || j.tech_id === actor.id || (j.techs || []).some(t => t.id === actor.id) || j.job_tech_id === actor.id);
+
   // v30: who is on call that day (schedule indicator band; never a job). Due Today is never on call.
   const on_call = await onCallFor(env, date).catch(() => null);
   return { date, timezone: 'America/Phoenix', on_call, on_call_tech_ids: on_call ? [on_call.tech_id] : [],
@@ -1130,6 +1165,7 @@ export async function getDocument(env, actor, { id, internal }) {   // `internal
   const d = await one(env, `SELECT d.*, c.name customer, c.phone customer_phone, c.email customer_email, l.address, l.unit, l.city, l.state, l.zip, j.summary job_summary, j.job_number
     FROM documents d JOIN customers c ON c.id=d.customer_id LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN locations l ON l.id=j.location_id WHERE d.id=?`, id);
   if (!d) throw err('Document not found', 404);
+  if (isTechActor(actor) && !(await techAssignedToJob(env, actor, d.job_id))) throw err('Not your job', 403);
   d.lines = await all(env, 'SELECT l.*, p.name book_item FROM line_items l LEFT JOIN price_book p ON p.id=l.price_book_id WHERE document_id=? ORDER BY l.id', id);
   const wf = await getWorkflow(env);
   d.payments = await all(env, 'SELECT id,amount,method,reference,paid_at,recorded_by,provider,provider_payment_id,wallet,mode,status pay_status,refunded_amount FROM payments WHERE document_id=? ORDER BY paid_at, id', id);
@@ -1149,7 +1185,7 @@ export async function getDocument(env, actor, { id, internal }) {   // `internal
   d.overdue = isOverdue(d, azToday(), d.totals?.balance);
   d.days_overdue = d.overdue ? daysOverdue(d, azToday()) : 0;
   d.job_no = d.job_number || null;
-  d.history = await entityHistory(env, 'document', id);
+  d.history = isTechActor(actor) ? { rows: [], count: 0, last: null } : await entityHistory(env, 'document', id);
   // Invoice notes: only this invoice's own. Older ones not filed to an invoice show here only when this is the job's single invoice.
   d.invoice_notes = await all(env, `SELECT id,type,body,created_by,created_at,edited_at,edited_by FROM notes n WHERE n.type='invoice' AND n.deleted_at IS NULL AND (n.document_id=? OR (n.document_id IS NULL AND n.job_id IS NOT NULL AND n.job_id=? AND (SELECT count(*) FROM documents x WHERE x.job_id=? AND x.kind='invoice')=1))` + await notWexSql(env) + ' ORDER BY n.created_at DESC, n.id DESC', id, d.job_id, d.job_id);
   d.customer_has_plan = !!(await one(env, `SELECT 1 x FROM agreements WHERE customer_id=? AND ${currentPlanSql()}`, d.customer_id));
@@ -1161,6 +1197,10 @@ const round2 = n => Math.round(n * 100) / 100;
 export async function listDocuments(env, actor, a = {}) {
   must(actor, 'read');
   const w = [], b = [];
+  if (isTechActor(actor)) {
+    w.push('(d.job_id IN (SELECT j.id FROM jobs j WHERE j.tech_id=? OR EXISTS (SELECT 1 FROM job_techs jt WHERE jt.job_id=j.id AND jt.user_id=?) OR EXISTS (SELECT 1 FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.job_id=j.id AND vt.user_id=? AND v.deleted_at IS NULL)))');
+    b.push(actor.id, actor.id, actor.id);
+  }
   if (a.kind) { w.push('d.kind=?'); b.push(a.kind); }
   if (a.status) { w.push('d.status=?'); b.push(a.status); }
   if (a.job_id) { w.push('d.job_id=?'); b.push(+a.job_id); }
@@ -1177,7 +1217,7 @@ export async function listDocuments(env, actor, a = {}) {
     w.push(c.sql); b.push(...c.binds);
   }
   const wf = await getWorkflow(env);
-  let rows = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,${extended ? 'd.issue_date,' : ''}d.invoice_name,(SELECT u.name FROM jobs jj JOIN users u ON u.id=jj.tech_id WHERE jj.id=d.job_id) tech,d.job_id,d.customer_id,d.created_at,d.created_by,d.pay_method,d.tax_rate,d.discount_type,d.discount_value,d.qb_id,d.qb_exported_at,c.name customer, (SELECT job_number FROM jobs WHERE id=d.job_id) job_no,
+  let rows = await all(env, `SELECT d.id,d.kind,d.number,d.wex_number,d.status,d.due_date,${extended ? 'd.issue_date,' : ''}d.invoice_name,(SELECT u.name FROM jobs jj JOIN users u ON u.id=jj.tech_id WHERE jj.id=d.job_id) tech,d.job_id,d.customer_id,d.created_at,d.created_by,d.pay_method,d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot,d.discount_type,d.discount_value,d.qb_id,d.qb_exported_at,c.name customer, (SELECT job_number FROM jobs WHERE id=d.job_id) job_no,
      ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c,
      coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=d.id),0) paid_amt
      FROM documents d JOIN customers c ON c.id=d.customer_id ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY d.id DESC${extended ? '' : ' LIMIT 200'}`, ...b);
@@ -1234,7 +1274,7 @@ export async function documentMoneyByIds(env, ids, wf) {
   if (!wf) wf = await getWorkflow(env);
   for (let i = 0; i < uniq.length; i += 80) {
     const chunk = uniq.slice(i, i + 80);
-    const rows = await all(env, `SELECT d.id, d.pay_method, d.tax_rate, d.discount_type, d.discount_value, d.tax_exempt,
+    const rows = await all(env, `SELECT d.id, d.pay_method, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value,
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c,
       coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=d.id),0) paid_amt
       FROM documents d WHERE d.id IN (${chunk.map(() => '?').join(',')})`, ...chunk);
@@ -1336,7 +1376,7 @@ export async function createDocument(env, actor, a, ctx) {
   const r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date) VALUES (?,'pending',?,?,?,?,?,?,?,?,?) RETURNING id")
     .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
   const custEx = (await one(env, 'SELECT tax_exempt FROM customers WHERE id=?', customer))?.tax_exempt;
-  const exempt = a.tax_exempt != null ? (a.tax_exempt ? 1 : 0) : (custEx ? 1 : 0);
+  const exempt = a.tax_exempt != null && actor.type === 'user' && actor.role === 'admin' ? (a.tax_exempt ? 1 : 0) : (custEx ? 1 : 0);
   if (exempt) await env.DB.prepare('UPDATE documents SET tax_exempt=1 WHERE id=?').bind(r.id).run();
   // INV-10001 / EST-10001, then -2, -3 for later documents on the same job.
   const number = await assignDocumentNumber(env, { kind, job_id: a.job_id ?? null, customer_id: customer, id: r.id });
@@ -1453,6 +1493,7 @@ export async function addLine(env, actor, a, ctx, quiet) {
   if (jobId) await clearInvoicePrompt(env, jobId);
   if (!quiet) { await audit(env, actor, ctx, 'document.add_line', 'document', a.document_id, { line_id: r.id, name, description, qty, unit_price: price, taxable, price_book_id: book?.id ?? null, price_tier: tier, manual_price: manualPrice ? 1 : 0 });
     await emit(env, 'invoice.draft_saved', { document_id: a.document_id, line_added: description, saved_by: actorLabel(actor) }); }
+  await reconcileDocumentStock(env, actor, a.document_id, [book?.id]);
   return quiet ? r : getDocument(env, { type: 'agent', scopes: ['read'] }, { id: a.document_id });
 }
 /** Edit a line on a draft (qty, price, description, taxable, or re-point at a price book item). Totals are always recomputed on the server. */
@@ -1523,6 +1564,7 @@ export async function updateLine(env, actor, a, ctx) {
     manual_price: next.manual_price ? 1 : 0,
     total_before: before.totals.total, total_after: after.totals.total });
   await emit(env, 'invoice.draft_saved', { document_id: a.document_id, line_updated: l.id, saved_by: actorLabel(actor) });
+  await reconcileDocumentStock(env, actor, a.document_id, [l.price_book_id, next.price_book_id]);
   return after;
 }
 /** Markup helper: with line_id it sets that line's price from the receipt; otherwise it just calculates. */
@@ -1543,9 +1585,10 @@ export async function removeLine(env, actor, a, ctx) {
   if (actor.type === 'agent' && !a.user_requested) throw err('Delete line items only when the tech/office asked you to; pass user_requested=true', 403);
   const d = await one(env, 'SELECT status FROM documents WHERE id=?', a.document_id);
   if (d?.status !== 'draft') throw err('Only draft documents can be edited', 409);
-  const gone = await one(env, 'SELECT description,qty,unit_price FROM line_items WHERE id=? AND document_id=?', a.line_id, a.document_id);
+  const gone = await one(env, 'SELECT description,qty,unit_price,price_book_id FROM line_items WHERE id=? AND document_id=?', a.line_id, a.document_id);
   await env.DB.prepare('DELETE FROM line_items WHERE id=? AND document_id=?').bind(a.line_id, a.document_id).run();
   await audit(env, actor, ctx, 'document.remove_line', 'document', a.document_id, { line_id: a.line_id, removed: gone });
+  await reconcileDocumentStock(env, actor, a.document_id, [gone?.price_book_id]);
   return getDocument(env, actor, { id: a.document_id });
 }
 export async function updateDocument(env, actor, a, ctx) {   // = "Save Progress"
@@ -1663,6 +1706,7 @@ export async function markDocument(env, actor, a, ctx) {   // present / send / p
     await env.DB.prepare('UPDATE documents SET status=? WHERE id=?').bind(a.status, a.id).run();
   }
   await audit(env, actor, ctx, `document.mark_${a.status}`, 'document', a.id, { from: d.status });
+  if (a.status === 'void' || a.status === 'canceled' || d.status === 'void') await reconcileDocumentStock(env, actor, a.id);
   return getDocument(env, actor, { id: a.id });
 }
 /** Estimate -> invoice: copies the lines (with price book links), tax, discount and pay method into a NEW draft invoice, links it back, and marks the estimate accepted. */
@@ -1693,6 +1737,7 @@ export async function convertDocument(env, actor, a, ctx) {
   if (src.status !== 'accepted') await env.DB.prepare("UPDATE documents SET status='accepted' WHERE id=?").bind(src.id).run();
   await audit(env, actor, ctx, 'estimate.convert', 'document', src.id, { to_document_id: r.id, to_number: number, lines: src.lines.length, status_from: src.status });
   await audit(env, actor, ctx, 'invoice.create', 'document', r.id, { number, from_estimate: src.number, lines: src.lines.length, job_id: src.job_id });
+  await reconcileDocumentStock(env, actor, r.id);
   return getDocument(env, actor, { id: r.id });
 }
 
@@ -1721,6 +1766,8 @@ export async function deleteDocument(env, actor, a, ctx) {
   try { await reserveDocumentNumber(env, { kind: d.kind, job_id: d.job_id, customer_id: d.customer_id, number: d.number }); }
   catch (e) { /* number_sequences always exists after 0010; still delete if reserve fails on a missing number */ if (!String(e?.message || e).includes('no such table')) throw e; }
   const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  let stockParts = [];
+  try { stockParts = (await all(env, 'SELECT DISTINCT price_book_id id FROM line_items WHERE document_id=? AND price_book_id IS NOT NULL', id)).map(x => x.id); } catch { stockParts = []; }
   await env.DB.prepare('DELETE FROM line_items WHERE document_id=?').bind(id).run();
   const ignoreMissing = async (sql, ...args) => {
     try { await env.DB.prepare(sql).bind(...args).run(); }
@@ -1737,6 +1784,7 @@ export async function deleteDocument(env, actor, a, ctx) {
   await ignoreMissing('DELETE FROM payment_sessions WHERE document_id=?', id);
   await env.DB.prepare('DELETE FROM documents WHERE id=?').bind(id).run();
   await audit(env, actor, ctx, 'document.delete', 'document', id, { number: d.number, kind: d.kind, status: d.status, job_id: d.job_id, customer_id: d.customer_id });
+  if (d.kind === 'invoice' && d.job_id) await reconcileJobStock(env, actor, d.job_id, stockParts);
   return { deleted: true, id, number: d.number, kind: d.kind, job_id: d.job_id };
 }
 export async function listAgreements(env, actor, a = {}) {

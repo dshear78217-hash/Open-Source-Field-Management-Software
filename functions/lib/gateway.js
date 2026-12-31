@@ -45,16 +45,31 @@ async function rateLimit(env, key) {
 }
 
 /** Run a write once per Idempotency-Key (per actor, 24h). */
-export async function idempotent(env, actor, key, fn) {
+export async function idempotent(env, actor, key, fn, operation = '') {
   if (!key) return fn();
   const who = actor.type === 'agent' ? `agent:${actor.agent_id}` : `user:${actor.id}`;
-  const k = String(key).slice(0, 200);
-  const hit = await env.DB.prepare("SELECT status,response FROM idempotency WHERE actor=? AND key=? AND at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')").bind(who, k).first();
-  if (hit) return { __replayed: true, status: hit.status, body: JSON.parse(hit.response) };
-  const body = await fn();
-  await env.DB.prepare("INSERT OR REPLACE INTO idempotency (key,actor,status,response,at) VALUES (?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
-    .bind(k, who, 200, JSON.stringify(body)).run();
-  return body;
+  const k = String(key).slice(0, 200), fingerprint = await sha256hex(String(operation));
+  const conflict = message => Object.assign(new Error(message), { status: 409 });
+  // Only completed requests are aged out; unresolved writes require explicit review.
+  await env.DB.prepare("DELETE FROM idempotency WHERE actor=? AND key=? AND status>0 AND at <= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')").bind(who,k).run();
+  const reservation=await env.DB.prepare("INSERT OR IGNORE INTO idempotency (key,actor,status,response,request_hash) VALUES (?,?,0,NULL,?)").bind(k,who,fingerprint).run();
+  if (!reservation.meta?.changes) {
+    const hit=await env.DB.prepare('SELECT status,response,request_hash FROM idempotency WHERE actor=? AND key=?').bind(who,k).first();
+    if (!hit || hit.request_hash!==fingerprint) throw conflict('Idempotency key already belongs to a different operation; use a new key.');
+    if (hit.status<=0 || !hit.response) throw conflict('Previous operation is pending, needs review, or has a non-replayable response. Check its result before retrying.');
+    return {__replayed:true,status:hit.status,body:JSON.parse(hit.response)};
+  }
+  try {
+    const body=await fn();
+    const serial=JSON.stringify(body), status=body?.__http_status || 200;
+    const secret = body?.__raw || /"[^"]*(?:api_key|access_token|refresh_token|secret|password_hash)"\s*:|cpk_[a-f0-9]{48}/i.test(serial||'');
+    await env.DB.prepare("UPDATE idempotency SET status=?,response=?,at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE actor=? AND key=?").bind(status,secret?null:serial,who,k).run();
+    return body;
+  } catch(e) {
+    // The operation may have partially committed. Do not automatically rerun ambiguous writes.
+    await env.DB.prepare("UPDATE idempotency SET status=-1 WHERE actor=? AND key=?").bind(who,k).run();
+    throw e;
+  }
 }
 
 export function errorResponse(e) {

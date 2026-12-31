@@ -127,10 +127,11 @@ function finish(res, prefixed, incoming, destPath, headersOut) {
   }
   out.set('X-Robots-Tag', headersOut['X-Robots-Tag']);
   out.set('X-Content-Type-Options', headersOut['X-Content-Type-Options']);
+  const staticAsset = /^\/(?:app\.js|app\.css|brand\.js|list-controls\.js|logo\.svg|favicon\.svg|manifest\.webmanifest|robots\.txt|vendor\/[^?]+)$/.test(destPath);
   const versioned = incoming.searchParams.has('v') || String(destPath).startsWith('/vendor/');
-  const dynamic = /^\/(api|mcp)(\/|$)/.test(destPath) || destPath === '/' || destPath === '/signin' || /\.html$/.test(destPath) || destPath === '/sw.js';
-  if (dynamic) out.set('Cache-Control', 'no-store');
+  if (!staticAsset || res.status >= 400) out.set('Cache-Control', 'no-store');
   else if (versioned) out.set('Cache-Control', 'public, max-age=31536000, immutable');
   else if (!out.has('cache-control')) out.set('Cache-Control', 'public, max-age=3600');
+  if (/^\/(invoice|pay)(\/|$)/.test(destPath)) out.set('Referrer-Policy', 'no-referrer');
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });
 }

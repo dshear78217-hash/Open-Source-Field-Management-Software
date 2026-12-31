@@ -27,18 +27,51 @@ export async function notWexSql(env, alias = 'n') { return ` AND NOT ${await wex
 const BRACKET = /^\[(proposal|appointment|WEX customer note)\][ \t]*/i;
 const APPT = /^Appt\. \d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2} [ap]m - \d{1,2}:\d{2} [ap]m MST:[ \t]*(?:\r?\n[ \t]*)?/;
 
-/** Same cleanup as migration 0048, applied to note text that arrives through the WEX import. */
+// v40.30.2: import-added wrappers that are not part of the WEX note text (the "no extra WEX tags" rule).
+const W_SUFFIX = /\s*\(WEX: created [^()]*?\)\s*$/i;                                   // "...\n(WEX: created 12/17/2026, modified 12/18/2026)"
+const W_CAPTURE = /^\[WEX capture note:[^\]]*\][ \t]*/i;                                  // "[WEX capture note: original text was not copied verbatim] "
+const W_DATE = String.raw`\d{1,2}\/\d{1,2}(?:\/\d{2,4})?`;
+const W_TIME = String.raw`(?:\d{1,2}:\d{2}\s*[ap]m(?:\s*MST)?)`;
+const W_TYPEWORD = String.raw`(?:Initial Call|Invoice note|Invoice|Proposal note|Proposal|Job note|Job|Customer note|Appointment note|Appointment|Call)`;
+const W_PREFIXES = [
+  new RegExp(String.raw`^Job,\s*${W_DATE}(?:\s+${W_TIME})?\s+by\s+[^:\n()]{1,60}?(?:\s*\([^)\n]*\))?\s*:\s*`, 'i'),   // "Job, 12/09/2026 10:28 am MST by Jane Doe (...):"
+  new RegExp(String.raw`^${W_DATE}(?:\s+${W_TIME})?\s+${W_TYPEWORD}(?:\s*\([^)\n]*\))?\s*:\s*`, 'i'),               // "12/08 Initial Call:", "12/10 Initial Call (Sam Tech 9:09am):"
+  new RegExp(String.raw`^(?:Invoice note|Job note|Proposal note|Customer note|Appointment note)\s*(?:\([^)\n]*\)|,\s*${W_DATE}(?:,\s*modified\s+${W_DATE})?|\s+${W_DATE}(?:\s+${W_TIME})?(?:\s*\([^)\n]*\)|,\s*[^:\n()]{1,60})?)\s*:\s*`, 'i'), // "Invoice note 12/18/2026 3:49 PM (Alex Tech):"
+  new RegExp(String.raw`^${W_DATE}\s+(?:${W_TIME}\s+)?[A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3}(?:\s*\([^)\n]*\))?\s+(?:invoice|job|proposal|initial call)\s*:\s*`), // "12/14 Jane Doe (Office) invoice:"
+  new RegExp(String.raw`^Initial Call\s+${W_DATE}\s*:\s*`, 'i'),                           // "Initial Call 12/14/2026: Appt. ... MST: ..."
+  /^Job note \/ Part Order flag\s*\([^)\n]*\)\s*:\s*/i,                                   // "Job note / Part Order flag (created ...):"
+  /^Customer note banner\s*:\s*/i,
+  /^WEX attachments\s*:\s*/i,
+];
+const W_CHECKLIST = /^WEX checklist(?:\s*\([^)\n]*\))?\s*:\s*/i;
+const DOC_HEADER = /^WEX (?:invoice|proposal) \S+:[^\n]*(?:\n|$)/i;
+
+/** Same cleanup as migration 0048, plus the v40.30.2 wrapper removal, applied to note text that arrives through the WEX import. */
 export function cleanImportedNoteBody(body, { type, wex_id, wex_type } = {}) {
   let b = String(body ?? '');
   let bracketed = false;
   const m = b.match(BRACKET);
   if (m) { const rest = b.slice(m[0].length).replace(/^[\r\n]+/, ''); if (rest.trim()) { b = rest; bracketed = true; } }
-  const apptNote = type === 'initial_call' || type === 'call' || wex_type === 'appointment' || wex_type === 'proposal' || /-APPOINTMENT-/i.test(String(wex_id || '')) || bracketed;
-  if (apptNote) {
-    const a = b.match(APPT);
-    if (a) { const rest = b.slice(a[0].length); if (rest.trim()) b = rest; }
+  const cut = re => { const x = b.match(re); if (x) { const rest = b.slice(x[0].length); if (rest.trim()) { b = rest; return true; } } return false; };
+  cut(W_CAPTURE);
+  let prefixed = false;
+  for (const re of W_PREFIXES) {
+    if (re.source.startsWith('^Initial')) { if (cut(re)) prefixed = true; }
+    else cut(re);
   }
+  const apptNote = type === 'initial_call' || type === 'call' || wex_type === 'appointment' || wex_type === 'proposal' || /-APPOINTMENT-/i.test(String(wex_id || '')) || bracketed || prefixed;
+  if (apptNote) cut(APPT);
+  if (W_SUFFIX.test(b)) { const rest = b.replace(W_SUFFIX, ''); if (rest.trim()) b = rest; }
+  if (W_CHECKLIST.test(b)) b = b.split('\n').map(l => l.replace(W_CHECKLIST, '')).join('\n');
   return b;
+}
+
+/** v40.30.2: drop generated "WEX invoice I-...: WEX status: ..." / "WEX proposal P-...: ..." header lines from invoice/proposal document notes. */
+export function cleanImportedDocumentNotes(notes) {
+  if (typeof notes !== 'string') return notes;
+  const lines = notes.split('\n');
+  if (!lines.some(l => DOC_HEADER.test(l + '\n'))) return notes;
+  return lines.filter(l => !DOC_HEADER.test(l + '\n')).join('\n').replace(/^\n+/, '');
 }
 
 /** Decide whether an incoming import note is WEX-generated intake info. Returns { office, error }. */

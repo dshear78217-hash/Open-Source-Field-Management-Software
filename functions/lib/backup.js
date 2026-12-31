@@ -3,16 +3,21 @@ import { BRAND_TITLE } from '../../public/brand.js';
 // and a manifest (America/Phoenix export time, app version, row counts). Secrets are left out. Admin users only.
 import { err, audit, actorLabel } from './core.js';
 
-export const APP_VERSION = '40.4';
+export const APP_VERSION = '40.33.0';
 const PAGE = 500; // rows per read; each query binds 1 parameter (D1 limit is 100)
 // Whole tables that only hold secrets or throwaway state.
-const SKIP_TABLES = /^(_cf_|sqlite_)|^(sessions?|rate_limits|login_attempts|password_resets|auth_tokens|oauth_states|qb_tokens)$/i;
+const SKIP_TABLES = /^(_cf_|sqlite_)|^(sessions?|rate_limits|login_attempts|password_resets|auth_tokens|oauth_states|qb_tokens|idempotency|webhook_subscriptions|webhook_deliveries|invoice_view_tokens|payment_sessions)$/i;
 // Columns that hold secrets on any table (password hashes, session tokens, API keys, OAuth tokens).
 const SECRET_COL = /(password|passwd|pass_hash|pin_hash|secret|token|api_key|key_hash|apikey|session|access_key|private_key)/i;
 
 const csvCell = v => { if (v == null) return ''; if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return '[binary]';
   const s = String(v); return /[",\r\n]/.test(s) || /^[=+\-@]/.test(s) ? '"' + (/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"' : s; };
-const jsonVal = v => (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) ? { base64: btoa(String.fromCharCode(...new Uint8Array(v.buffer || v))) } : v;
+const jsonVal = v => {
+  if (!(v instanceof ArrayBuffer || ArrayBuffer.isView(v))) return v;
+  const bytes = v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  let raw = ''; for (let i=0; i<bytes.length; i+=8192) raw += String.fromCharCode(...bytes.subarray(i,i+8192));
+  return { base64: btoa(raw) };
+};
 
 async function readTable(env, t) {
   const out = []; let last = -Infinity;
@@ -35,12 +40,18 @@ export async function buildBackup(env, actor, ctx) {
   let schema_version = null;
   try { schema_version = (await env.DB.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first())?.name || null; } catch {}
   const files = [], dump = {}, counts = {}, removed = {};
+  // Sanitized application export, not a complete disaster-recovery image. Bound in-memory work.
+  const maxBytes = 12 * 1024 * 1024; let budget = 0;
   for (const t of tables) {
-    const rows = await readTable(env, t.name);
+    const rows0 = await readTable(env, t.name);
+    const rows = t.name === 'settings' ? rows0.filter(r => !/(token|secret|oauth|conn|state|credential|password)/i.test(String(r.key)) && !/(access_token|refresh_token|api_key|client_secret|cpk_)/i.test(String(r.value))) : rows0;
     const cols = rows.length ? Object.keys(rows[0]) : [...(t.sql || '').matchAll(/^\s*"?(\w+)"?\s+[A-Z]/gm)].map(m => m[1]);
     const keep = cols.filter(c => !SECRET_COL.test(c)); const drop = cols.filter(c => SECRET_COL.test(c));
     if (drop.length) removed[t.name] = drop;
     const clean = rows.map(r => Object.fromEntries(keep.map(c => [c, jsonVal(r[c])])));
+    const estimate = JSON.stringify(clean).length;
+    budget += estimate;
+    if (budget > maxBytes) throw err('This sanitized export is too large for an in-memory download. Use a D1 snapshot and separate object storage backup.', 413);
     dump[t.name] = { schema: t.sql, rows: clean }; counts[t.name] = clean.length;
     files.push([`csv/${t.name}.csv`, '\uFEFF' + [keep.join(','), ...rows.map(r => keep.map(c => csvCell(r[c])).join(','))].join('\r\n') + '\r\n']);
   }
@@ -49,9 +60,9 @@ export async function buildBackup(env, actor, ctx) {
   const stamp = new Date(now.getTime() - 7 * 3600e3).toISOString().slice(0, 16).replace('T', '-').replace(':', '');
   const manifest = { app: BRAND_TITLE, app_version: APP_VERSION, schema_version, exported_at_phoenix: az + ' (Arizona time)', exported_at_utc: now.toISOString(),
     exported_by: actorLabel(actor), tables: Object.keys(counts).length, row_counts: counts, secrets_removed: { tables_skipped: 'sessions, rate limits, login/OAuth tokens', columns: removed },
-    restore: 'data.json holds every table schema and row. Recreate tables from "schema" and insert "rows" (binary values are {base64}).' };
+    restore: 'Sanitized export only; credential/link records, certain settings and external file bytes are omitted. Use a separately tested D1/R2 backup for disaster recovery.' };
   files.unshift(['manifest.json', JSON.stringify(manifest, null, 2)], ['data.json', JSON.stringify({ schema_version, app_version: APP_VERSION, tables: dump })],
-    ['README.txt', `${BRAND_TITLE} full backup\r\nExported ${az} Arizona time by ${actorLabel(actor)}.\r\ncsv/ has one file per table (open in Excel). data.json is the full dump for restoring. manifest.json lists row counts.\r\nPassword hashes, session tokens and API keys are not included.\r\n`]);
+    ['README.txt', `${BRAND_TITLE} sanitized data export\r\nExported ${az} Arizona time by ${actorLabel(actor)}.\r\ncsv/ has one file per table (open in Excel). data.json is a sanitized record export, not a full recovery image. Contains private business and customer information; protect this extract. manifest.json lists row counts.\r\nPassword hashes, session tokens and API keys are not included.\r\n`]);
   await audit(env, actor, ctx, 'backup.download', 'backup', null, { tables: Object.keys(counts).length, rows: Object.values(counts).reduce((a, b) => a + b, 0) });
   return { __raw: { body: zipStore(files), contentType: 'application/zip', filename: `fsm-backup-${stamp}.zip` } };
 }

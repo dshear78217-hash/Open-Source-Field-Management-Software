@@ -1,5 +1,5 @@
 // Read-only listings for agents and the UI: contacts, customer/job/location notes.
-import { must, err, one, all } from './core.js';
+import { must, err, one, all, techCanReadJob } from './core.js';
 import { jobNo } from './numbers.js';
 import { wexNoteSql, isOffice } from './wex-notes.js';
 
@@ -7,10 +7,11 @@ const parseJson = s => { try { return s ? JSON.parse(s) : []; } catch { return [
 
 export async function listContacts(env, actor, a = {}) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech' && (!a.job_id || !(await techCanReadJob(env, actor, +a.job_id)))) throw err('Open a permitted job for this information', 403);
   const w = [], b = [];
   if (a.customer_id) { w.push('c.customer_id=?'); b.push(+a.customer_id); }
   if (a.location_id) { w.push('c.location_id=?'); b.push(+a.location_id); }
-  if (a.job_id) { w.push('(c.job_id=? OR (c.job_id IS NULL AND c.customer_id=(SELECT customer_id FROM jobs WHERE id=?)))'); b.push(+a.job_id, +a.job_id); }
+  if (a.job_id) { w.push('(c.job_id=? OR (c.job_id IS NULL AND c.customer_id=(SELECT customer_id FROM jobs WHERE id=?) AND (c.location_id IS NULL OR c.location_id=(SELECT location_id FROM jobs WHERE id=?))))'); b.push(+a.job_id, +a.job_id, +a.job_id); }
   if (a.role) { w.push('c.role=?'); b.push(String(a.role)); }
   if (a.q) { w.push('(c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.extra_phones LIKE ?)'); const q = `%${a.q}%`; b.push(q, q, q, q); }
   if (!w.length) throw err('Pass customer_id, location_id, job_id or q', 400);
@@ -22,6 +23,7 @@ export async function listContacts(env, actor, a = {}) {
 /** Notes (customer-level, location-level, and job notes). type = initial_call|call|job|customer|invoice. */
 export async function listNotes(env, actor, a = {}) {
   must(actor, 'read');
+  if (actor.type === 'user' && actor.role === 'tech' && (!a.job_id || !(await techCanReadJob(env, actor, +a.job_id)))) throw err('Open a permitted job for this information', 403);
   const w = [], b = [];
   if (a.customer_id) { w.push('n.customer_id=?'); b.push(+a.customer_id); }
   if (a.location_id) { w.push('n.location_id=?'); b.push(+a.location_id); }

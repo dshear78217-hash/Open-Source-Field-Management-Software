@@ -78,6 +78,10 @@ export async function resolveLinks(env, a) {
   if (L.equipment_id) { const e = await one(env, 'SELECT id,location_id,customer_id FROM equipment WHERE id=?', L.equipment_id); if (!e) throw err('Equipment not found', 404); L.location_id ||= e.location_id; L.customer_id ||= e.customer_id; }
   if (L.location_id) { const l = await one(env, 'SELECT id,customer_id FROM locations WHERE id=?', L.location_id); if (!l) throw err('Location not found', 404); L.customer_id ||= l.customer_id; }
   if (L.customer_id) { const c = await one(env, 'SELECT id FROM customers WHERE id=?', L.customer_id); if (!c) throw err('Customer not found', 404); }
+  if (L.document_id) { const d = await one(env, 'SELECT job_id,customer_id FROM documents WHERE id=?', L.document_id); if (d.customer_id !== Number(L.customer_id) || (d.job_id != null && d.job_id !== Number(L.job_id))) throw err('Document and file links must belong to the same job/customer', 400); }
+  if (job && (Number(L.customer_id) !== job.customer_id || (job.location_id != null && Number(L.location_id) !== job.location_id))) throw err('Job and file links must belong to the same customer/location', 400);
+  if (L.equipment_id) { const eq = await one(env, 'SELECT location_id,customer_id FROM equipment WHERE id=?', L.equipment_id); if (Number(L.location_id) !== eq.location_id || Number(L.customer_id) !== eq.customer_id) throw err('Equipment and file links must belong to the same customer/location', 400); }
+  if (L.location_id) { const loc = await one(env, 'SELECT customer_id FROM locations WHERE id=?', L.location_id); if (Number(L.customer_id) !== loc.customer_id) throw err('Location and file links must belong to the same customer', 400); }
   if (!L.customer_id && !L.job_id) throw err('A file needs a customer, location, job, equipment or document to attach to', 400);
   return { L, job };
 }
@@ -152,6 +156,7 @@ export async function listFiles(env, actor, q = {}) {
   const where = [], args = [];
   for (const k of ['customer_id', 'location_id', 'job_id', 'equipment_id', 'document_id']) if (q[k]) { where.push(`${k}=?`); args.push(+q[k]); }
   if (!where.length) throw err('Pass customer_id, location_id, job_id, equipment_id or document_id', 400);
+  if (actor.type === 'user' && actor.role === 'tech' && !q.job_id) throw err('Open your assigned job for files', 403);
   if (q.job_id && actor.type === 'user' && actor.role === 'tech') {
     const j = await one(env, 'SELECT tech_id FROM jobs WHERE id=?', +q.job_id); if (!j) throw err('Job not found', 404);
     const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', +q.job_id, actor.id);
@@ -175,6 +180,7 @@ export async function getFileBytes(env, actor, { id }) {
   must(actor, 'read');
   const f = await one(env, 'SELECT * FROM files WHERE id=?', id);
   if (!f) throw err('File not found', 404);
+  if (actor.type === 'user' && actor.role === 'tech' && !f.job_id) throw err('File is not on your assigned job', 403);
   if (f.job_id && actor.type === 'user' && actor.role === 'tech') {
     const j = await one(env, 'SELECT tech_id FROM jobs WHERE id=?', f.job_id);
     const jt = await one(env, 'SELECT 1 x FROM job_techs WHERE job_id=? AND user_id=?', f.job_id, actor.id);

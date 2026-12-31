@@ -32,7 +32,7 @@ export async function report(env, actor, a = {}) {
   must(actor, 'read');
   const rg = resolveRange(a), terms = Math.max(0, Math.min(+a.terms_days || 0, 120));
   const wf = await getWorkflow(env);
-  const docs = await all(env, `SELECT d.id,d.kind,d.number,d.customer_id,d.job_id,d.status,d.due_date,d.pay_method,d.tax_rate,d.finalized_at,d.created_at,c.name customer,
+  const docs = await all(env, `SELECT d.id,d.kind,d.number,d.customer_id,d.job_id,d.status,d.due_date,d.pay_method,d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot,d.finalized_at,d.created_at,c.name customer,
       j.tech_id,j.job_number,u.name tech,coalesce(j.label,j.type) job_type,
       d.discount_type,d.discount_value,
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
