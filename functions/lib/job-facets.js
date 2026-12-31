@@ -4,11 +4,11 @@ import * as LS from './list-sort.js';
 const PRESETS = ['all', 'today', 'this_week', 'last_7', 'this_month', 'last_month', 'last_30', 'last_90', 'this_year'];
 
 export async function jobFacetCounts(env, actor, a, deps) {
-  const { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL } = deps;
+  const { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL, teamJobRead } = deps;
   const tech = actor.type === 'user' && actor.role === 'tech';
   const scope = [];
   const binds = [];
-  if (tech) {
+  if (tech && !(teamJobRead && await teamJobRead(env))) {
     scope.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR j.id IN (SELECT v.job_id FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.deleted_at IS NULL AND vt.user_id = ?))`);
     binds.push(actor.id, actor.id, actor.id);
   }
@@ -29,7 +29,7 @@ export async function jobFacetCounts(env, actor, a, deps) {
 
   const completed = jobs.filter(j => j.status === 'complete').map(j => j.id);
   const billed = new Set();
-  if (completed.length) {
+  if (!tech && completed.length) {
     const wf = await getSettings(env).catch(() => ({}));
     const docs = await allIn(all, env, completed, (ph, chunk) => [`SELECT d.job_id, d.status, d.pay_method, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value, ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
       FROM documents d WHERE d.kind='invoice' AND d.status != 'void' AND d.job_id IN (${ph})`, ...chunk]);

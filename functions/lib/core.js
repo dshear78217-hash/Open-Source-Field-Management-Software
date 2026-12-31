@@ -14,7 +14,7 @@ import { onCallFor } from './on-call.js';
 import * as PAY from './payments/index.js';
 import { computeTotals, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, statusAfterPayment } from './invoice-math.js';
 import { distanceM, getSettings } from './engine.js';
-import { applyTechStatus, previewStatus, TECH_LABEL, ORDER as TORDER } from './status.js';
+import { applyTechStatus, offlineStatusAt, previewStatus, TECH_LABEL, ORDER as TORDER } from './status.js';
 import { nextWindowDue, withPlanNextVisits, attachQueuePlans } from './plans.js';
 import { jobNo, allocJobNumber, assignDocumentNumber, reserveDocumentNumber, diffFields } from './numbers.js';
 import { emit } from './webhooks.js';
@@ -451,6 +451,12 @@ export const JOB_SELECT = `SELECT j.*, ${LS.jobWorkDay('j')} AS work_date, c.nam
   u.name tech, u.nickname tech_nickname, CASE WHEN u.photo_r2_key IS NOT NULL OR u.photo_data IS NOT NULL THEN 1 ELSE 0 END AS tech_has_photo, u.photo_at AS tech_photo_at, t.name truck FROM jobs j JOIN customers c ON c.id=j.customer_id LEFT JOIN locations l ON l.id=j.location_id
   LEFT JOIN users u ON u.id=j.tech_id LEFT JOIN trucks t ON t.id=j.truck_id`;
 
+// The Jobs table needs basic display fields only. Full details (including notes,
+// visits, contacts and access information) still load when a job is opened.
+const JOB_COMPACT_SELECT = `SELECT j.id,j.job_number,j.wex_id,j.type,j.label,j.summary,j.status,j.job_status,j.scheduled_start,j.scheduled_end,j.created_at,j.tech_id,j.priority,j.confirmed,
+  ${LS.jobWorkDay('j')} AS work_date,c.name customer,u.name tech,u.nickname tech_nickname
+  FROM jobs j JOIN customers c ON c.id=j.customer_id LEFT JOIN locations l ON l.id=j.location_id LEFT JOIN users u ON u.id=j.tech_id LEFT JOIN trucks t ON t.id=j.truck_id`;
+
 export async function getWorkflow(env) {
   const r = await one(env, "SELECT value FROM settings WHERE key='workflow'");
   return { next_job_en_route: true, prompt_invoice_dictation: true, show_purchase_order: false, card_surcharge_pct: 5, lower_price_pct: 5, ...(r ? JSON.parse(r.value) : {}) };
@@ -608,7 +614,17 @@ async function applyTechFieldVisibility(env,actor,jobs) {
     if(!allowed('access_code')){j.access_code=null;j.loc_access_code=null;if(j.access)j.access.location_code=null;}
     if(!allowed('access_notes')){j.access_notes=null;j.loc_access_notes=null;if(j.access)j.access.notes=null;}
     if(j.access)j.access.code=j.access_code||j.loc_access_code||j.gate_code||null;
-    if(!allowed('tenant_phone')){j.tenant_phone=null;j.note_tenant_phone=null;}
+    if(!allowed('tenant_phone')){
+      j.tenant_phone=null;j.note_tenant_phone=null;
+      if(j.tenant_contact){j.tenant_contact={...j.tenant_contact,phone:null,extra_phones:null};}
+      if(Array.isArray(j.contacts))j.contacts=j.contacts.map(c=>c.role==='tenant'?{...c,phone:null,extra_phones:null}:c);
+      // Also cover customer profile's structured role-specific fields (not free-form notes).
+      if(j.profile_contacts&&typeof j.profile_contacts==='object'){
+        const p=j.profile_contacts;
+        j.profile_contacts=Object.fromEntries(Object.entries(p).map(([k,v])=>/tenant|resident/i.test(k)?
+          [k,Array.isArray(v)?v.map(x=>typeof x==='object'&&x?{...x,phone:null,extra_phones:null}:null):typeof v==='object'&&v?{...v,phone:null,extra_phones:null}:null]:[k,v]));
+      }
+    }
   }
   return jobs;
 }
@@ -657,7 +673,11 @@ export async function listJobs(env, actor, a = {}) {
   }
   if (a.q) { const raw = String(a.q).trim(); const q = `%${raw}%`; const digits = raw.replace(/\D/g, ''); w.push('(c.name LIKE ? OR j.summary LIKE ? OR l.address LIKE ? OR l.unit LIKE ? OR j.job_number LIKE ? OR (? != "" AND j.job_number = ?))'); b.push(q, q, q, q, q, raw.toUpperCase(), raw.toUpperCase().startsWith('J-') ? raw.toUpperCase() : ('J-' + digits)); }
   if (actor.type === 'user' && actor.role === 'tech' && !(await teamJobRead(env))) { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(actor.id, actor.id, actor.id); }
+  const facetDeps={all,allIn,getSettings,totalsFromCents,SQL_SUB_C,SQL_TAXABLE_C,JOB_LABEL_SQL:LS.JOB_LABEL_SQL,teamJobRead};
+  if(a.facets_only==='1'||a.facets_only===true)return {facets:await jobFacetCounts(env,actor,a,facetDeps)};
   if (LS.hasListOptions(a)) {
+    const compact=a.compact==='1'||a.compact===true;
+    const select=compact?JOB_COMPACT_SELECT:JOB_SELECT;
     const range = LS.dateRange(a);
     if (range.active) {
       if (a.date_field === 'created' || a.date_field === 'work') {
@@ -674,17 +694,17 @@ export async function listJobs(env, actor, a = {}) {
     if (LS.isPaged(a)) {
       let rows, total, pg;
       if (unbilled) {
-        const candidates = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order}`, ...b)).map(decorate);
+        const candidates = (await all(env, `${select} ${where} ORDER BY ${order}`, ...b)).map(decorate);
         const filtered = await onlyUnbilled(env, candidates, Infinity);
         total = filtered.length; pg = LS.clampPage(a, total);
         rows = filtered.slice(pg.offset, pg.offset + pg.limit);
       } else {
         total = Number((await one(env, `SELECT count(*) n FROM jobs j JOIN customers c ON c.id=j.customer_id LEFT JOIN locations l ON l.id=j.location_id ${where}`, ...b))?.n || 0);
         pg = LS.clampPage(a, total);
-        rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${pg.limit} OFFSET ${pg.offset}`, ...b)).map(decorate);
+        rows = (await all(env, `${select} ${where} ORDER BY ${order} LIMIT ${pg.limit} OFFSET ${pg.offset}`, ...b)).map(decorate);
       }
-      const envl = LS.envelope(await applyTechFieldVisibility(env,actor,await withVisits(env, await attachContacts(env, rows))), total, pg, range);
-      if (a.facets === '1' || a.facets === 1 || a.facets === true) envl.facets = await jobFacetCounts(env, actor, a, { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL: LS.JOB_LABEL_SQL });
+      const envl = LS.envelope(compact?rows:await applyTechFieldVisibility(env,actor,await withVisits(env, await attachContacts(env, rows))), total, pg, range);
+      if (a.facets === '1' || a.facets === 1 || a.facets === true) envl.facets = await jobFacetCounts(env, actor, a, facetDeps);
       return envl;
     }
     let rows = (await all(env, `${JOB_SELECT} ${where} ORDER BY ${order} LIMIT ${unbilled ? 5000 : Math.min(Math.max(+a.limit || 500, 1), 1000)} OFFSET ${Math.max(+a.offset || 0, 0)}`, ...b)).map(decorate);
@@ -1045,17 +1065,19 @@ export async function setJobStatus(env, actor, a, ctx) {
     if (!Number.isInteger(agentUserId) || !(await one(env, 'SELECT 1 x FROM users WHERE id=?', agentUserId))) throw err('user_id must be an existing user id');
   }
   if (a.expect_status && a.expect_status !== j.status) throw err(`This job is now ${TECH_LABEL[j.status]} (someone else changed it). Reload and check before changing it.`, 409, { current_status: j.status });
+  const last=a.queued_at==null?null:await one(env,"SELECT max(at) at FROM job_events WHERE job_id=? AND status IS NOT NULL",j.id);
+  const queuedAt=offlineStatusAt(a.queued_at,a.expect_status,last?.at,j.actual_start);
   const byPerson = actor.type === 'user';
   if (byPerson && to !== j.status) {   // time-affecting changes show a diff and need an explicit confirm; closing a dialog never applies anything
-    const diff = await previewStatus(env, j, to);
+    const diff = await previewStatus(env, j, to, queuedAt||undefined);
     if (diff.requires_confirm && !a.confirm) throw err(`Confirm this status change: ${diff.from_label} -> ${diff.to_label} updates ${diff.time_entries_changed.join(' and ') || 'time entries'}.`, 409, { needs_confirmation: true, diff });
   }
   const notify = a.notify_customer ? ' (customer notification requested but customer texts/emails are OFF)' : '';
   // Manual override always wins: moving a job backward or canceling pauses GPS automation for it.
   const r = await applyTechStatus(env, j, to, { source: isTech ? 'tech' : (actor.type === 'agent' ? 'system' : 'office'), user_id: actor.type === 'user' ? actor.id : agentUserId,
-    lat: num(a.lat), lng: num(a.lng), accuracy: num(a.accuracy), note: (a.note ? String(a.note) : '') + notify || null, force: actor.type === 'user' && !!a.force, pauseAuto: backward });
+    lat: num(a.lat), lng: num(a.lng), accuracy: num(a.accuracy), note: (a.note ? String(a.note) : '') + notify || null, force: actor.type === 'user' && !!a.force, pauseAuto: backward, at:queuedAt||undefined, noChain:!!queuedAt });
   await audit(env, actor, ctx, 'job.status', 'job', a.id, { from: r.from, to, automation_paused: backward || undefined, note: a.note, next_job: r.next_job?.job_no, suggested_done: r.suggestions });
-  const job = await getJob(env, { type: 'agent', scopes: ['read'] }, { id: a.id });
+  const job = await getJob(env, isTech?actor:{ type: 'agent', scopes: ['read'] }, { id: a.id });
   const sugRows = r.suggestions.length
     ? await allIn(all, env, r.suggestions, (ph, chunk) => [`SELECT id, job_number FROM jobs WHERE id IN (${ph})`, ...chunk])
     : [];

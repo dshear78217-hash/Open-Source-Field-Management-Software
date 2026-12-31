@@ -29,7 +29,11 @@ export async function saveOperationModules(env,a,b) {
   if(b.track_trucks!==undefined&&typeof b.track_trucks!=='boolean')throw err('track_trucks must be boolean',400);
   const prev=await moduleFlags(env);
   const x={inventory:b.inventory,dispatch:b.dispatch,track_trucks:b.track_trucks===undefined?prev.track_trucks:b.track_trucks};
-  await env.DB.prepare("INSERT INTO settings(key,value) VALUES('operations_modules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(x)).run();
+  const write=env.DB.prepare("INSERT INTO settings(key,value) VALUES('operations_modules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(x));
+  if(prev.inventory&&!x.inventory)await env.DB.batch([write,
+    env.DB.prepare("INSERT INTO inventory_upgrade_review(job_id,price_book_id,category,billed_milli,ledger_milli,detail) SELECT job_id,price_book_id,'paused_shortage',target_milli,deducted_milli,'Tracking disabled; held for office review.' FROM inventory_shortages WHERE review_required=0"),
+    env.DB.prepare('UPDATE inventory_shortages SET review_required=1 WHERE review_required=0')]);
+  else await write.run();
   return x;
 }
 export async function requireModule(env,key) {
@@ -63,10 +67,12 @@ export async function inventoryOverview(env,a,b={}) {
   const history=site?await all(env,`SELECT m.id,m.price_book_id,m.movement_type,m.quantity_milli,m.job_id,m.from_site_id,m.to_site_id,m.created_at,m.note,m.document_id,(SELECT number FROM documents WHERE id=m.document_id) document_number,${office(a)?'m.unit_cost_cents,':''}p.name,p.sku
      FROM inventory_movements m JOIN price_book p ON p.id=m.price_book_id WHERE m.from_site_id=? OR m.to_site_id=? ORDER BY m.id DESC LIMIT 80`,site,site):[];
   let shortages=[];
-  try{shortages=await all(env,`SELECT s.job_id,s.price_book_id,p.name,s.short_milli/1000.0 short,d.number document_number FROM inventory_shortages s JOIN price_book p ON p.id=s.price_book_id LEFT JOIN documents d ON d.id=s.document_id WHERE s.short_milli>0 ORDER BY p.name LIMIT 200`);}catch{shortages=[];}
+  try{shortages=await all(env,`SELECT s.job_id,s.price_book_id,p.name,s.short_milli/1000.0 short,s.review_required,d.number document_number FROM inventory_shortages s JOIN price_book p ON p.id=s.price_book_id LEFT JOIN documents d ON d.id=s.document_id WHERE s.short_milli>0 ORDER BY p.name LIMIT 200`);}catch{shortages=[];}
   let reconcile_errors=0;
   try{reconcile_errors=(await one(env,'SELECT count(*) n FROM inventory_reconcile_errors WHERE resolved_at IS NULL')).n;}catch{reconcile_errors=0;}
-  return {track_trucks:trucksOn,truck_balances,shortages,reconcile_errors,sites,site_id:site||null,items:items.map(i=>({...i,quantity:qty(i.quantity_milli),minimum:qty(i.minimum_milli),low:i.active===1&&i.minimum_milli>0&&i.quantity_milli<i.minimum_milli})),history:history.map(h=>({...h,quantity:qty(h.quantity_milli)}))};
+  const upgrade_review=office(a)?await all(env,"SELECT r.*,p.name,j.job_number FROM inventory_upgrade_review r LEFT JOIN price_book p ON p.id=r.price_book_id LEFT JOIN jobs j ON j.id=r.job_id ORDER BY r.id LIMIT 200"):[];
+  const upgrade_review_count=office(a)?Number((await one(env,"SELECT count(*) n FROM inventory_upgrade_review")).n):0;
+  return {track_trucks:trucksOn,truck_balances,shortages,reconcile_errors,upgrade_review,upgrade_review_count,sites,site_id:site||null,items:items.map(i=>({...i,quantity:qty(i.quantity_milli),minimum:qty(i.minimum_milli),low:i.active===1&&i.minimum_milli>0&&i.quantity_milli<i.minimum_milli})),history:history.map(h=>({...h,quantity:qty(h.quantity_milli)}))};
 }
 export async function catalogParts(env,a,b={}) {
   inventoryAdmin(a);await requireModule(env,'inventory');
@@ -292,75 +298,79 @@ function auditStmt(env,actor,ctx,action,entity,entity_id,detail){
 }
 const snapshot=p=>({vendor:p.vendor??null,supplier_sku:p.supplier_sku??null,aliases:p.aliases??null,cost:p.cost??null,cost_updated_at:p.cost_updated_at??null,cost_source:p.cost_source??null,regular_price:p.regular_price??null,lower_price:p.lower_price??null,markup_pct:p.markup_pct??null,active:p.active??1,unit:p.unit??null});
 
-/**
- * Teach the price book from reviewed receipt lines. Returns statements + change records (not yet executed).
- * Applies for office and techs alike; every change is logged for the office review/undo list.
- */
-async function learnLines(env,a,b,opts){
+// Construct and validate the whole receipt before writing. New IDs are resolved
+// by the receipt's unique marker inside the same D1 batch, never via an early INSERT.
+const priceFields=['vendor','supplier_sku','aliases','cost','cost_updated_at','cost_source','regular_price','lower_price','markup_pct','unit','active'];
+const sqlAssert=(env,condition,...args)=>env.DB.prepare('INSERT INTO inventory_write_guard(ok) SELECT CASE WHEN '+condition+' THEN 1 ELSE 0 END').bind(...args);
+const pidRef=x=>x.pid?{sql:'?',args:[x.pid]}:{sql:'(SELECT id FROM price_book WHERE internal_note=?)',args:[x.marker]};
+const scanRef='(SELECT id FROM receipt_scans WHERE photo_hash=?)';
+async function planReceipt(env,a,b,{source,job_id,reference,inventory,site_id}){
   const supplier=clean(b.supplier).slice(0,120);
-  const stmts=[],created=[],updated=[],lines=[];
+  const stmts=[],created=[],updated=[],stock=[],planned=new Map(),newNames=new Set();
   for(let i=0;i<b.lines.length;i++){
-    const l=b.lines[i];
-    const cost=money2(l.unit_cost);
-    const desc=clean(l.description||l.source).slice(0,200);
-    let pid=l.price_book_id?posId(l.price_book_id):null;
-    if(pid){
-      const p=await one(env,"SELECT * FROM price_book WHERE id=? AND kind='part'",pid);
-      if(!p)throw err('Matched part not found',400);
-      const next={...p};const sets=[],vals=[],changes=[];
-      const set=(k,v)=>{sets.push(k+'=?');vals.push(v);changes.push({field:k,from:p[k]??null,to:v});next[k]=v;};
-      if(supplier&&!clean(p.vendor))set('vendor',supplier);
-      if(clean(l.supplier_sku)&&!clean(p.supplier_sku))set('supplier_sku',clean(l.supplier_sku).slice(0,120));
-      if(desc&&desc.toLowerCase()!==String(p.name).toLowerCase()){const al=addAlias(p.aliases,desc);if((al??null)!==(p.aliases??null))set('aliases',al);}
-      if(clean(l.unit)&&!clean(p.unit))set('unit',clean(l.unit).slice(0,20));
-      if(cost!=null&&Number(p.cost)!==cost){
-        set('cost',cost);set('cost_updated_at',azDayNow());set('cost_source','receipt');
-        const r=await autoSell(env,{...p,vendor:supplier||p.vendor},cost);
-        if(r){set('regular_price',r.sell);set('markup_pct',r.markup_pct);set('lower_price',Math.round(r.sell*0.95*100)/100);}
-      }
-      if(sets.length){
-        stmts.push(env.DB.prepare(`UPDATE price_book SET ${sets.join(',')} WHERE id=?`).bind(...vals,pid));
-        stmts.push(auditStmt(env,a,null,'price_book.receipt_learn','price_book',pid,{name:p.name,supplier,reference:opts.reference,job_id:opts.job_id,source:opts.source,uploaded_by:actorLabel(a),changes}));
-        stmts.push(env.DB.prepare('INSERT INTO receipt_price_updates(scan_id,price_book_id,action,part_name,before_json,after_json,source,job_id,actor_name,reference) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(opts.scan_id,pid,'update',p.name,JSON.stringify(snapshot(p)),JSON.stringify(snapshot(next)),opts.source,opts.job_id,actorLabel(a),opts.reference));
-        updated.push({price_book_id:pid,name:p.name,changes});
-      }
-    }else if(l.add_new){
-      let name=clean(l.name||desc).slice(0,200);
-      if(!name)throw err('New parts need a name',400);
-      const dup=await one(env,'SELECT id FROM price_book WHERE lower(name)=lower(?)',name);
-      if(dup){pid=dup.id;}
+    const l=b.lines[i];if(!l||typeof l!=='object')throw err('Invalid receipt line',400);
+    const quantity=quantityMilli(l.quantity);if(!quantity)throw err('Quantity must be greater than zero',400);
+    const cost=money2(l.unit_cost),desc=clean(l.description||l.source).slice(0,200);
+    let pid=l.price_book_id?posId(l.price_book_id):null,p=null,ref=null,create=false,track=false;
+    if(pid){p=planned.get(pid)||await one(env,"SELECT * FROM price_book WHERE id=? AND kind='part' AND active=1 AND merged_into IS NULL",pid);if(!p)throw err('Matched active part not found',400);}
+    else if(l.add_new){
+      const name=clean(l.name||desc).slice(0,200);if(!name)throw err('New parts need a name',400);
+      if(newNames.has(name.toLowerCase()))throw err('Combine duplicate new part lines before confirming',400);
+      newNames.add(name.toLowerCase());
+      p=await one(env,'SELECT * FROM price_book WHERE lower(name)=lower(?) ORDER BY id LIMIT 1',name);
+      if(p){if(p.kind!=='part'||!p.active||p.merged_into)throw err('Existing name belongs to an inactive or non-part item',409);pid=p.id;p=planned.get(pid)||p;track=inventory;}
       else{
+        const marker='receipt-new:'+b.request_key+':'+i;ref={marker};create=true;track=inventory;
         const unit=clean(l.unit).slice(0,20)||suggestUnit(name,'');
         const cat='Price Book > HVAC > Parts > New from receipts';
         const r=cost!=null?await autoSell(env,{vendor:supplier,category:cat,price_locked:0},cost):null;
-        const row=await env.DB.prepare(`INSERT INTO price_book (name,kind,regular_price,lower_price,markup_pct,category,cost,unit,vendor,supplier_sku,cost_updated_at,cost_source,taxable,active,internal_note,note)
-          VALUES (?,'part',?,?,?,?,?,?,?,?,?,?,1,1,?,?) RETURNING id`).bind(name,r?r.sell:null,r?Math.round(r.sell*0.95*100)/100:null,r?r.markup_pct:null,cat,cost,unit,supplier||null,clean(l.supplier_sku).slice(0,120)||null,cost!=null?azDayNow():null,cost!=null?'receipt':null,'receipt-new:'+b.request_key+':'+i,r?null:'needs price').first();
-        pid=row.id;
-        await audit(env,a,null,'price_book.receipt_new','price_book',pid,{name,supplier,cost,unit,needs_price:!r,reference:opts.reference,job_id:opts.job_id,source:opts.source,uploaded_by:actorLabel(a)});
-        await env.DB.prepare('INSERT INTO receipt_price_updates(scan_id,price_book_id,action,part_name,before_json,after_json,source,job_id,actor_name,reference) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(opts.scan_id,pid,'create',name,null,JSON.stringify({name,cost,unit,vendor:supplier||null,needs_price:!r}),opts.source,opts.job_id,actorLabel(a),opts.reference).run();
-        created.push({price_book_id:pid,name,needs_price:!r});
+        stmts.push(sqlAssert(env,'NOT EXISTS(SELECT 1 FROM price_book WHERE lower(name)=lower(?) OR internal_note=?)',name,marker));
+        stmts.push(env.DB.prepare(`INSERT INTO price_book(name,kind,regular_price,lower_price,markup_pct,category,cost,unit,vendor,supplier_sku,cost_updated_at,cost_source,taxable,active,internal_note,note)
+          VALUES (?,'part',?,?,?,?,?,?,?,?,?,?,1,1,?,?)`).bind(name,r?r.sell:null,r?Math.round(r.sell*.95*100)/100:null,r?r.markup_pct:null,cat,cost,unit,supplier||null,clean(l.supplier_sku).slice(0,120)||null,cost!=null?azDayNow():null,cost!=null?'receipt':null,marker,r?null:'needs price'));
+        const after=snapshot({name,cost,unit,vendor:supplier||null,supplier_sku:clean(l.supplier_sku).slice(0,120)||null,regular_price:r?.sell??null,lower_price:r?Math.round(r.sell*.95*100)/100:null,markup_pct:r?.markup_pct??null,cost_updated_at:cost!=null?azDayNow():null,cost_source:cost!=null?'receipt':null,active:1});
+        stmts.push(env.DB.prepare(`INSERT INTO receipt_price_updates(scan_id,price_book_id,action,part_name,before_json,after_json,source,job_id,actor_name,reference)
+          VALUES (${scanRef},(SELECT id FROM price_book WHERE internal_note=?),'create',?,NULL,?,?,?,?,?)`).bind(b.request_key,marker,name,JSON.stringify(after),source,job_id,actorLabel(a),reference));
+        stmts.push(env.DB.prepare(`INSERT INTO audit_log(actor_type,actor_name,via,action,entity,entity_id,detail) VALUES (?,?,'inventory','price_book.receipt_new','price_book',(SELECT id FROM price_book WHERE internal_note=?),?)`).bind(a.type,actorLabel(a),marker,JSON.stringify({name,supplier,cost,reference,job_id,source})));
+        created.push({marker,name,needs_price:!r});
       }
-      stmts.push(env.DB.prepare('INSERT OR IGNORE INTO inventory_items(price_book_id,minimum_milli,active) VALUES(?,1000,1)').bind(pid));
     }else throw err('Choose a part, or tick Add as new part, for every line',400);
-    lines.push({pid,cost,i,quantity:l.quantity});
+    if(!create){
+      ref={pid};const next={...p},sets=[],vals=[],changes=[];
+      const set=(k,v)=>{if((next[k]??null)===(v??null))return;sets.push(k+'=?');vals.push(v);changes.push({field:k,from:next[k]??null,to:v});next[k]=v;};
+      if(supplier&&!clean(p.vendor))set('vendor',supplier);
+      if(clean(l.supplier_sku)&&!clean(p.supplier_sku))set('supplier_sku',clean(l.supplier_sku).slice(0,120));
+      if(desc&&desc.toLowerCase()!==String(p.name).toLowerCase())set('aliases',addAlias(p.aliases,desc));
+      if(clean(l.unit)&&!clean(p.unit))set('unit',clean(l.unit).slice(0,20));
+      if(cost!=null&&(p.cost==null||Number(p.cost)!==cost)){
+        set('cost',cost);set('cost_updated_at',azDayNow());set('cost_source','receipt');
+        const r=await autoSell(env,{...p,vendor:supplier||p.vendor},cost);
+        if(r){set('regular_price',r.sell);set('markup_pct',r.markup_pct);set('lower_price',Math.round(r.sell*.95*100)/100);}
+      }
+      if(sets.length){
+        // Refuse to overwrite a concurrent edit, even if the receipt was already reviewed.
+        stmts.push(sqlAssert(env,'EXISTS(SELECT 1 FROM price_book WHERE id=? AND '+priceFields.map(k=>k+' IS ?').join(' AND ')+' AND price_locked IS ?)',pid,...priceFields.map(k=>p[k]??null),p.price_locked??null));
+        stmts.push(env.DB.prepare(`UPDATE price_book SET ${sets.join(',')} WHERE id=?`).bind(...vals,pid));
+        stmts.push(auditStmt(env,a,null,'price_book.receipt_learn','price_book',pid,{name:p.name,supplier,reference,job_id,source,uploaded_by:actorLabel(a),changes}));
+        stmts.push(env.DB.prepare(`INSERT INTO receipt_price_updates(scan_id,price_book_id,action,part_name,before_json,after_json,source,job_id,actor_name,reference)
+          VALUES (${scanRef},?,'update',?,?,?,?,?,?,?)`).bind(b.request_key,pid,p.name,JSON.stringify(snapshot(p)),JSON.stringify(snapshot(next)),source,job_id,actorLabel(a),reference));
+        updated.push({price_book_id:pid,name:p.name,changes});
+      }
+      planned.set(pid,next);
+    }
+    const r=pidRef(ref);
+    if(track)stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO inventory_items(price_book_id,minimum_milli,active) VALUES(${r.sql},1000,1)`).bind(...r.args));
+    if(inventory&&l.add_to_stock!==false&&l.add_to_stock!==0&&l.add_to_stock!=='false'){
+      // Decide tracked status in the same transaction after any new item is created.
+      const key=b.request_key+':r'+i;
+      stmts.push(env.DB.prepare(`INSERT INTO inventory_movements(request_key,price_book_id,movement_type,to_site_id,quantity_milli,job_id,actor_id,note,unit_cost_cents)
+        SELECT ?,i.price_book_id,'receive',?,?,?,?,?,? FROM inventory_items i WHERE i.price_book_id=${r.sql} AND i.active=1`)
+        .bind(key,site_id,quantity,job_id,a.id,(source==='job'?'Job receipt · ':'')+reference,office(a)&&source==='inventory'&&cost!=null?Math.round(cost*100):null,...r.args));
+      stock.push(key);
+    }
   }
-  return {stmts,created,updated,lines};
+  return {stmts,created,updated,stock};
 }
 
-/** Receipts add stock. A line adds only when it is a tracked part (or newly created, which is tracked) and "Add to stock" is not unchecked. */
-async function receiptStockLines(env,lines,b){
-  const out=[];
-  for(const m of lines){
-    const l=b.lines[m.i]||{};
-    if(l.add_to_stock===false||l.add_to_stock===0||l.add_to_stock==='false')continue;
-    const t=await one(env,"SELECT i.active FROM inventory_items i JOIN price_book p ON p.id=i.price_book_id WHERE i.price_book_id=? AND p.kind='part'",m.pid);
-    if(!t||t.active!==1)continue;
-    out.push(m);
-  }
-  return out;
-}
 /** Job receipt location: the uploading tech's truck, then the job's truck, then Main warehouse. */
 async function jobReceiptSite(env,a,job_id){
   const room=(await one(env,"SELECT id FROM inventory_sites WHERE kind='warehouse' ORDER BY id LIMIT 1"))?.id||null;
@@ -373,116 +383,42 @@ async function jobReceiptSite(env,a,job_id){
   return (await jobTruckSite(env,job_id,null))||room;
 }
 async function stockRoomId(env){return jobReceiptSite(env);}
-async function scanRow(env,a,hash,source,job_id,b){
-  await env.DB.prepare('INSERT OR IGNORE INTO receipt_scans(photo_hash,source,job_id,actor_id,actor_name,supplier,reference) VALUES (?,?,?,?,?,?,?)')
-    .bind(hash,source,job_id,a.id??null,actorLabel(a),clean(b.supplier).slice(0,120)||null,clean(b.reference).slice(0,500)||null).run();
-  return one(env,'SELECT * FROM receipt_scans WHERE photo_hash=?',hash);
-}
-
-/**
- * Confirmed Inventory receipt: add stock at the selected location and teach the price book.
- * A linked job is kept for reference only; invoice lines do the deduction.
- * Idempotent on request_key (photo hash), shared with job receipt uploads.
- */
-export async function confirmReceipt(env,a,b,ctx){
-  human(a);await requireModule(env,'inventory');
-  if(a.readonly)throw err('Sign in to change inventory',403);
+async function applyReceipt(env,a,b,source){
+  human(a);if(a.readonly)throw err('Sign in to change inventory',403);
+  const flags=await moduleFlags(env);
+  if(source==='inventory'&&!flags.inventory)throw err('This module is disabled in Settings',403);
   if(!validKey(b.request_key)||!Array.isArray(b.lines)||!b.lines.length||b.lines.length>20)throw err('Receipt must have 1–20 reviewed lines and a unique key',400);
-  const key=b.request_key,prefix=key+':';
-  let site_id=await stockRoomId(env);
-  if(await trackTrucks(env)&&b.site_id){site_id=posId(b.site_id);const ss=await accessibleSites(env,a);if(!ss.some(s=>s.id===site_id&&s.active))throw err('Stock location inaccessible or inactive',403);}
-  if(!site_id)throw err('Stock room not found',500);
-  const job_id=b.job_id?posId(b.job_id):null;
+  const key=b.request_key,job_id=b.job_id?posId(b.job_id):null;
+  if(source==='job'&&!job_id)throw err('Job required',400);
   if(job_id)await verifyJob(env,a,job_id);
-  const reference=clean(b.reference).slice(0,500)||'Receipt';
-  const scan=await scanRow(env,a,key,'inventory',job_id,b);
-  if(scan.stock_applied)return {ok:true,replayed:true,count:0,created:[],updated:[]};
-  const alreadyLearned=(await one(env,'SELECT count(*) n FROM receipt_price_updates WHERE scan_id=?',scan.id)).n>0||scan.source==='job';
-  let stmts=[],created=[],updated=[],lines=[];
-  if(!alreadyLearned){({stmts,created,updated,lines}=await learnLines(env,a,b,{scan_id:scan.id,source:'inventory',job_id,reference}));}
-  else{
-    for(let i=0;i<b.lines.length;i++){
-      const l=b.lines[i];let pid=l.price_book_id?posId(l.price_book_id):null;
-      if(!pid){const marker='receipt-new:'+key+':'+i;pid=(await one(env,'SELECT id FROM price_book WHERE internal_note=?',marker))?.id||null;}
-      if(!pid&&l.add_new){const nm=clean(l.name||l.description||l.source);pid=(await one(env,'SELECT id FROM price_book WHERE lower(name)=lower(?)',nm))?.id||null;}
-      if(!pid)continue;
-      lines.push({pid,cost:money2(l.unit_cost),i,quantity:l.quantity});
-    }
+  const prior=await one(env,'SELECT * FROM receipt_scans WHERE photo_hash=?',key);
+  if(prior?.stock_applied)return {ok:true,replayed:true,received:0,count:0,created:[],updated:[],job_id};
+  if(prior)throw err('This receipt has an incomplete legacy record. Office must review its existing price changes and stock before re-entering a corrected receipt.',409);
+  let site_id=flags.inventory?(source==='job'?await jobReceiptSite(env,a,job_id):await stockRoomId(env)):null;
+  if(flags.inventory&&source==='inventory'&&flags.track_trucks&&b.site_id){
+    site_id=posId(b.site_id);const ss=await accessibleSites(env,a);if(!ss.some(s=>s.id===site_id&&s.active))throw err('Stock location inaccessible or inactive',403);
   }
-  // Newly created parts are tracked by learnLines; parts created by the earlier job upload are tracked here too.
-  for(const c of created)stmts.push(env.DB.prepare('INSERT OR IGNORE INTO inventory_items(price_book_id,minimum_milli,active) VALUES(?,1000,1)').bind(c.price_book_id));
-  if(alreadyLearned)for(let i=0;i<b.lines.length;i++){
-    const marker='receipt-new:'+key+':'+i;
-    const np=await one(env,'SELECT id FROM price_book WHERE internal_note=?',marker);
-    if(np)stmts.push(env.DB.prepare('INSERT OR IGNORE INTO inventory_items(price_book_id,minimum_milli,active) VALUES(?,1000,1)').bind(np.id));
-  }
-  if(stmts.length)await env.DB.batch(stmts);
-  stmts=[];
-  const isOffice=office(a);
-  const stock=await receiptStockLines(env,lines,b);
-  for(const m of stock){
-    const q=quantityMilli(m.quantity);if(!q)throw err('Quantity must be greater than zero',400);
-    stmts.push(env.DB.prepare('INSERT INTO inventory_movements(request_key,price_book_id,movement_type,from_site_id,to_site_id,quantity_milli,job_id,actor_id,note,unit_cost_cents) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .bind(prefix+'r'+m.i,m.pid,'receive',null,site_id,q,job_id,a.id,reference+(job_id?' · receipt for job':''),isOffice&&m.cost!=null?Math.round(m.cost*100):null));
-  }
-  if(job_id&&!scan.job_id)stmts.push(env.DB.prepare('UPDATE receipt_scans SET job_id=? WHERE id=?').bind(job_id,scan.id));
-  stmts.push(env.DB.prepare('UPDATE receipt_scans SET stock_applied=1 WHERE id=?').bind(scan.id));
-  try{await env.DB.batch(stmts);}
-  catch(e){
-    const now=await one(env,'SELECT stock_applied FROM receipt_scans WHERE id=?',scan.id);
-    if(now?.stock_applied)return {ok:true,replayed:true,count:0,created:[],updated:[]};
+  if(flags.inventory&&!site_id)throw err('Stock room not found',500);
+  const reference=clean(b.reference).slice(0,500)||(source==='job'?'Job receipt':'Receipt');
+  const plan=await planReceipt(env,a,b,{source,job_id,reference,inventory:flags.inventory,site_id});
+  const gate=`coalesce((SELECT CASE WHEN json_valid(value) THEN coalesce(json_extract(value,'$.inventory'),1) ELSE 0 END FROM settings WHERE key='operations_modules'),1)`;
+  const stmts=[sqlAssert(env,gate+'=?',flags.inventory?1:0),
+    env.DB.prepare('INSERT INTO receipt_scans(photo_hash,source,job_id,actor_id,actor_name,supplier,reference,stock_applied) VALUES(?,?,?,?,?,?,?,1)')
+      .bind(key,source,job_id,a.id??null,actorLabel(a),clean(b.supplier).slice(0,120)||null,reference),
+    ...plan.stmts,env.DB.prepare('DELETE FROM inventory_write_guard')];
+  try{await env.DB.batch(stmts);}catch(e){
+    const now=await one(env,'SELECT stock_applied FROM receipt_scans WHERE photo_hash=?',key);
+    if(now?.stock_applied)return {ok:true,replayed:true,received:0,created:[],updated:[],job_id};
+    if(/CHECK constraint|UNIQUE/i.test(e.message))throw err('Receipt or price book changed while confirming. Refresh and review again; nothing was applied.',409);
     throw e;
   }
-  const {retryShortages}=await import('./invoice-stock.js');
-  for(const m of stock)await retryShortages(env,a,m.pid);
-  return {ok:true,replayed:false,received:stock.length,used_on_job:0,created,updated,learned_earlier:!!alreadyLearned};
+  const created=[];for(const c of plan.created){const x=await one(env,'SELECT id FROM price_book WHERE internal_note=?',c.marker);created.push({price_book_id:x.id,name:c.name,needs_price:c.needs_price});}
+  const received=await all(env,"SELECT price_book_id FROM inventory_movements WHERE substr(request_key,1,?)=? AND movement_type='receive'",key.length+2,key+':r');
+  if(flags.inventory){const {retryShortages}=await import('./invoice-stock.js');for(const pid of new Set(received.map(x=>x.price_book_id)))await retryShortages(env,a,pid);}
+  return {ok:true,replayed:false,received:received.length,count:received.length,created,updated:plan.updated,job_id,site_id,used_on_job:0,stock_skipped:!flags.inventory};
 }
-
-/** Job receipt upload: teach the price book, link the receipt to the job, and add stock for tracked/new parts. */
-export async function learnJobReceipt(env,a,b,ctx){
-  human(a);
-  if(a.readonly)throw err('Sign in to change inventory',403);
-  if(!validKey(b.request_key)||!Array.isArray(b.lines)||!b.lines.length||b.lines.length>20)throw err('Receipt must have 1–20 lines and a unique key',400);
-  const job_id=posId(b.job_id);
-  await verifyJob(env,a,job_id);
-  const key=b.request_key,prefix=key+':';
-  const scan=await scanRow(env,a,key,'job',job_id,b);
-  const learned=(await one(env,'SELECT count(*) n FROM receipt_price_updates WHERE scan_id=?',scan.id)).n;
-  if(!scan.job_id)await env.DB.prepare('UPDATE receipt_scans SET job_id=? WHERE id=?').bind(job_id,scan.id).run();
-  if(scan.stock_applied)return {ok:true,replayed:true,created:[],updated:[],job_id,received:0};
-  const reference=clean(b.reference).slice(0,500)||'Job receipt';
-  let stmts=[],created=[],updated=[],lines=[];
-  const alreadyLearned=learned>0||scan.source==='inventory';
-  if(!alreadyLearned){({stmts,created,updated,lines}=await learnLines(env,a,b,{scan_id:scan.id,source:'job',job_id,reference}));}
-  else{
-    for(let i=0;i<b.lines.length;i++){
-      const l=b.lines[i];let pid=l.price_book_id?posId(l.price_book_id):null;
-      if(!pid){pid=(await one(env,'SELECT id FROM price_book WHERE internal_note=?', 'receipt-new:'+key+':'+i))?.id||null;}
-      if(!pid&&l.add_new){const nm=clean(l.name||l.description||l.source);pid=(await one(env,'SELECT id FROM price_book WHERE lower(name)=lower(?)',nm))?.id||null;}
-      if(pid)lines.push({pid,cost:money2(l.unit_cost),i,quantity:l.quantity});
-    }
-  }
-  if(stmts.length)await env.DB.batch(stmts);
-  const site=await jobReceiptSite(env,a,job_id);
-  const stock=await receiptStockLines(env,lines,b);
-  const mv=[];
-  for(const m of stock){
-    const q=quantityMilli(m.quantity);if(!q)continue;
-    if(!site)break;
-    mv.push(env.DB.prepare('INSERT INTO inventory_movements(request_key,price_book_id,movement_type,from_site_id,to_site_id,quantity_milli,job_id,actor_id,note,unit_cost_cents) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .bind(prefix+'r'+m.i,m.pid,'receive',null,site,q,job_id,a.id,'Job receipt · '+reference,null));
-  }
-  mv.push(env.DB.prepare('UPDATE receipt_scans SET stock_applied=1 WHERE id=?').bind(scan.id));
-  try{await env.DB.batch(mv);}
-  catch(e){
-    const now=await one(env,'SELECT stock_applied FROM receipt_scans WHERE id=?',scan.id);
-    if(!now?.stock_applied)throw e;
-    return {ok:true,replayed:true,created,updated,job_id,received:0};
-  }
-  const {retryShortages}=await import('./invoice-stock.js');
-  for(const m of stock)await retryShortages(env,a,m.pid);
-  return {ok:true,replayed:false,created,updated,job_id,received:stock.length,site_id:site};
-}
+export async function confirmReceipt(env,a,b,ctx){return applyReceipt(env,a,b,'inventory');}
+export async function learnJobReceipt(env,a,b,ctx){return applyReceipt(env,a,b,'job');}
 
 export async function receiptUpdates(env,a){
   inventoryAdmin(a);
@@ -490,20 +426,38 @@ export async function receiptUpdates(env,a){
   return {items:rows.map(r=>({...r,before:r.before_json?JSON.parse(r.before_json):null,after:r.after_json?JSON.parse(r.after_json):null}))};
 }
 export async function undoReceiptUpdate(env,a,id,ctx){
-  inventoryAdmin(a);
+  inventoryAdmin(a);if(a.readonly)throw err('Sign in to change prices',403);
   const u=await one(env,'SELECT * FROM receipt_price_updates WHERE id=?',+id);
   if(!u)throw err('Update not found',404);
   if(u.undone_at)return {ok:true,already_undone:true};
+  const p=await one(env,'SELECT * FROM price_book WHERE id=?',u.price_book_id);
+  if(!p)throw err('Part no longer exists',409);
+  const before=JSON.parse(u.before_json||'{}'),after=JSON.parse(u.after_json||'{}');
+  const stmts=[];
   if(u.action==='create'){
-    await env.DB.prepare('UPDATE price_book SET active=0 WHERE id=?').bind(u.price_book_id).run();
-    await env.DB.prepare('UPDATE inventory_items SET active=0 WHERE price_book_id=?').bind(u.price_book_id).run();
+    // Do not deactivate a part somebody has subsequently changed or used on a new invoice.
+    const later=await one(env,'SELECT id FROM receipt_price_updates WHERE price_book_id=? AND id>? AND undone_at IS NULL LIMIT 1',u.price_book_id,u.id);
+    const used=await one(env,'SELECT id FROM line_items WHERE price_book_id=? LIMIT 1',u.price_book_id);
+    if(later||used)throw err('Part has subsequent updates or invoice usage; review it manually instead of undoing creation.',409);
+    const comparable=priceFields.filter(k=>Object.hasOwn(after,k));
+    if(comparable.some(k=>(p[k]??null)!==(after[k]??null)))throw err('Part changed since this receipt; review it manually.',409);
+    stmts.push(sqlAssert(env,'EXISTS(SELECT 1 FROM price_book WHERE id=? AND '+['active',...comparable.filter(k=>k!=='active')].map(k=>k+' IS ?').join(' AND ')+') AND NOT EXISTS(SELECT 1 FROM receipt_price_updates WHERE price_book_id=? AND id>? AND undone_at IS NULL) AND NOT EXISTS(SELECT 1 FROM line_items WHERE price_book_id=?)',p.id,p.active,...comparable.filter(k=>k!=='active').map(k=>p[k]??null),p.id,u.id,p.id));
+    stmts.push(env.DB.prepare('UPDATE price_book SET active=0 WHERE id=?').bind(p.id),env.DB.prepare('UPDATE inventory_items SET active=0 WHERE price_book_id=?').bind(p.id));
   }else{
-    const b=JSON.parse(u.before_json||'{}');
-    const ks=['vendor','supplier_sku','aliases','cost','cost_updated_at','cost_source','regular_price','lower_price','markup_pct','unit'];
-    await env.DB.prepare(`UPDATE price_book SET ${ks.map(k=>k+'=?').join(',')} WHERE id=?`).bind(...ks.map(k=>b[k]??null),u.price_book_id).run();
+    const changed=priceFields.filter(k=>Object.hasOwn(before,k)&&Object.hasOwn(after,k)&&(before[k]??null)!==(after[k]??null));
+    if(changed.some(k=>(p[k]??null)!==(after[k]??null)))throw err('A newer price-book change conflicts with this undo. Nothing was changed.',409);
+    // Also detect a later receipt with the same resulting value.
+    const newer=await all(env,'SELECT before_json,after_json FROM receipt_price_updates WHERE price_book_id=? AND id>? AND undone_at IS NULL',p.id,u.id);
+    if(newer.some(x=>{const b=JSON.parse(x.before_json||'{}'),n=JSON.parse(x.after_json||'{}');return changed.some(k=>(b[k]??null)!==(n[k]??null));}))throw err('A newer receipt changed these fields. Nothing was changed.',409);
+    if(changed.length){
+      stmts.push(sqlAssert(env,'EXISTS(SELECT 1 FROM price_book WHERE id=? AND '+changed.map(k=>k+' IS ?').join(' AND ')+')',p.id,...changed.map(k=>p[k]??null)));
+      stmts.push(env.DB.prepare('UPDATE price_book SET '+changed.map(k=>k+'=?').join(',')+' WHERE id=?').bind(...changed.map(k=>before[k]??null),p.id));
+    }
   }
-  await env.DB.prepare("UPDATE receipt_price_updates SET undone_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),undone_by=? WHERE id=?").bind(actorLabel(a),u.id).run();
-  await audit(env,a,ctx,'price_book.receipt_undo','price_book',u.price_book_id,{update_id:u.id,action:u.action,restored:u.before_json?JSON.parse(u.before_json):null});
+  stmts.unshift(sqlAssert(env,'EXISTS(SELECT 1 FROM receipt_price_updates WHERE id=? AND undone_at IS NULL)',u.id));
+  stmts.push(env.DB.prepare("UPDATE receipt_price_updates SET undone_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),undone_by=? WHERE id=?").bind(actorLabel(a),u.id),
+    auditStmt(env,a,ctx,'price_book.receipt_undo','price_book',p.id,{update_id:u.id,action:u.action}),env.DB.prepare('DELETE FROM inventory_write_guard'));
+  try{await env.DB.batch(stmts);}catch(e){if(/CHECK constraint/i.test(e.message))throw err('Price book changed while undoing. Refresh and review.',409);throw e;}
   return {ok:true};
 }
 /** Price-book parts a receipt can match against (office and techs). */
@@ -526,86 +480,84 @@ export async function jobStock(env,a,id){
 export async function usedList(env,a,b={}){
   human(a);await requireModule(env,'inventory');
   const isTech=technician(a);
-  const moves=await all(env,`SELECT m.id,m.price_book_id,m.movement_type,m.quantity_milli,m.job_id,m.document_id,m.actor_id,m.created_at,m.note,
-      p.name,p.unit,j.job_number,d.number document_number,d.visit_id doc_visit
-    FROM inventory_movements m JOIN price_book p ON p.id=m.price_book_id LEFT JOIN jobs j ON j.id=m.job_id
-    LEFT JOIN documents d ON d.id=m.document_id
-    WHERE m.movement_type IN ('consume','return') AND m.job_id IS NOT NULL ORDER BY m.id`);
-  const marks=await all(env,'SELECT group_key,max(marked_at) at,max(last_movement_id) mid FROM inventory_restock_marks GROUP BY group_key').catch(()=>[]);
-  const lastMark=new Map(marks.map(m=>[m.group_key,m.at]));
-  const lastMarkId=new Map(marks.map(m=>[m.group_key,m.mid||0]));
+  const marks=await all(env,'SELECT group_key,max(marked_at) at,max(last_movement_id) mid FROM inventory_restock_marks GROUP BY group_key');
+  const lastMark=new Map(marks.map(m=>[m.group_key,m.at])),lastMarkId=new Map(marks.map(m=>[m.group_key,m.mid||0]));
   const groups=new Map();
   const azDay=iso=>new Date(new Date(iso).getTime()-7*3600e3).toISOString().slice(0,10);
   const today=azDay(new Date().toISOString());
   const dow=new Date(today+'T12:00:00Z').getUTCDay();
   const weekStart=new Date(new Date(today+'T12:00:00Z').getTime()-((dow+6)%7)*86400e3).toISOString().slice(0,10);
-  const range=String(b.range||'restock');
+  const range=String(b.range||'restock'),restock=!b.from&&!b.to&&range!=='today'&&range!=='week';
+  const through=Number.isSafeInteger(b._through)?b._through:Number((await one(env,'SELECT coalesce(max(id),0) id FROM inventory_movements')).id);
+  const ownTruck=isTech?(await one(env,'SELECT truck_id FROM users WHERE id=?',a.id))?.truck_id:null;
+  const group=(key,truck_id,truck,tech_id,tech)=>{
+    if(isTech&&tech_id!==a.id&&(!truck_id||ownTruck!==truck_id))return null;
+    if(!groups.has(key))groups.set(key,{key,truck_id,truck,tech_id,tech:tech||'Unassigned',last_restock:lastMark.get(key)||null,parts:new Map()});
+    return groups.get(key);
+  };
+  // Filter old history in SQL before loading. Stable attribution is joined, not recomputed from current assignments.
+  const earliest=b.from||(b.to?'0001-01-01':restock?[weekStart,...marks.map(m=>azDay(m.at))].sort()[0]:range==='today'?today:weekStart);
+  const moves=await all(env,`SELECT m.id,m.price_book_id,m.movement_type,m.quantity_milli,m.job_id,m.document_id,m.created_at,m.note,
+    p.name,p.unit,j.job_number,d.number document_number,x.tech_id,x.truck_id,x.inferred,u.name tech,t.name truck
+    FROM inventory_movements m JOIN price_book p ON p.id=m.price_book_id LEFT JOIN jobs j ON j.id=m.job_id
+    LEFT JOIN documents d ON d.id=m.document_id JOIN inventory_movement_attribution x ON x.movement_id=m.id
+    LEFT JOIN users u ON u.id=x.tech_id LEFT JOIN trucks t ON t.id=x.truck_id
+    WHERE m.movement_type IN ('consume','return') AND m.job_id IS NOT NULL AND m.id<=?
+    AND m.created_at>=? AND (? IS NULL OR m.created_at<?) ORDER BY m.id`,through,earliest+'T07:00:00Z',b.to||null,b.to?new Date(Date.parse(b.to+'T07:00:00Z')+86400000).toISOString():null);
+  const item=(g,pid,name,unit)=>{
+    if(!g.parts.has(pid))g.parts.set(pid,{price_book_id:pid,name,unit:unit||'ea',qty:0,jobs:new Map()});
+    return g.parts.get(pid);
+  };
+  const job=(p,j,amount,sources)=>{
+    if(!p.jobs.has(j.job_id))p.jobs.set(j.job_id,{job_id:j.job_id,job_number:j.job_number||('#'+j.job_id),qty:0,sources:new Set()});
+    const jj=p.jobs.get(j.job_id);jj.qty+=amount;for(const src of sources)jj.sources.add(src);
+  };
   for(const m of moves){
-    let visit=m.doc_visit||null;
-    if(!visit)visit=(await one(env,'SELECT id FROM job_visits WHERE job_id=? AND deleted_at IS NULL ORDER BY seq DESC LIMIT 1',m.job_id))?.id||null;
-    let tech=visit?(await one(env,'SELECT u.id,u.name,u.truck_id FROM job_visit_techs vt JOIN users u ON u.id=vt.user_id WHERE vt.visit_id=? ORDER BY vt.user_id LIMIT 1',visit)):null;
-    if(!tech)tech=await one(env,'SELECT u.id,u.name,u.truck_id FROM jobs j JOIN users u ON u.id=j.tech_id WHERE j.id=?',m.job_id);
-    if(!tech&&!m.document_id)tech=await one(env,'SELECT id,name,truck_id FROM users WHERE id=?',m.actor_id);
-    const truck=tech?.truck_id?await one(env,'SELECT id,name FROM trucks WHERE id=?',tech.truck_id):null;
-    const key=truck?'truck:'+truck.id:tech?'tech:'+tech.id:'none';
-    if(isTech&&tech?.id!==a.id)continue;
-    if(!groups.has(key))groups.set(key,{key,truck_id:truck?.id||null,truck:truck?.name||null,tech_id:tech?.id||null,tech:tech?.name||'Unassigned',last_restock:lastMark.get(key)||null,parts:new Map()});
-    const g=groups.get(key);
-    const day=azDay(m.created_at);
-    let from=b.from||null,to=b.to||null;
-    if(!from&&!to){
-      if(range==='today')from=today;
-      else if(range==='week')from=weekStart;
-      else from=g.last_restock?azDay(g.last_restock):weekStart;
-    }
-    if(!b.from&&!b.to&&range!=='today'&&range!=='week'&&m.id<=(lastMarkId.get(g.key)||0))continue;
-    if(from&&day<from)continue;
-    if(to&&day>to)continue;
-    if(!g.from)g.from=from;
-    const sign=m.movement_type==='return'?-1:1;
-    if(!g.parts.has(m.price_book_id))g.parts.set(m.price_book_id,{price_book_id:m.price_book_id,name:m.name,unit:m.unit||'ea',qty:0,jobs:new Map()});
-    const pt=g.parts.get(m.price_book_id);
-    pt.qty+=sign*m.quantity_milli/1000;
-    const jk=m.job_id;
-    if(!pt.jobs.has(jk))pt.jobs.set(jk,{job_id:jk,job_number:m.job_number||('#'+jk),qty:0,sources:new Set()});
-    const jj=pt.jobs.get(jk);
-    jj.qty+=sign*m.quantity_milli/1000;
-    jj.sources.add(m.document_number?'from invoice '+m.document_number:'manual use');
+    const key=m.truck_id?'truck:'+m.truck_id:m.tech_id?'tech:'+m.tech_id:'none';
+    const day=azDay(m.created_at),from=b.from||(!b.to?(range==='today'?today:range==='week'?weekStart:lastMark.has(key)?azDay(lastMark.get(key)):weekStart):null);
+    if(restock&&m.id<=(lastMarkId.get(key)||0))continue;
+    if(from&&day<from||b.to&&day>b.to)continue;
+    const g=group(key,m.truck_id,m.truck,m.tech_id,m.tech);if(!g)continue;if(!g.from)g.from=from;
+    const signed=(m.movement_type==='return'?-1:1)*m.quantity_milli/1000;
+    const p=item(g,m.price_book_id,m.name,m.unit);p.qty+=signed;
+    job(p,m,signed,[m.document_number?'from invoice '+m.document_number:'manual use']);
   }
-  // Every active truck always has its Used list, even with nothing used yet.
-  for(const t of await all(env,"SELECT t.id,t.name,(SELECT u.id FROM users u WHERE u.truck_id=t.id AND u.active=1 ORDER BY u.id LIMIT 1) uid,(SELECT u.name FROM users u WHERE u.truck_id=t.id AND u.active=1 ORDER BY u.id LIMIT 1) uname FROM trucks t WHERE t.active=1")){
-    const key='truck:'+t.id;
-    if(groups.has(key))continue;
-    if(isTech){const me=await one(env,'SELECT truck_id FROM users WHERE id=?',a.id);if(t.uid!==a.id&&me?.truck_id!==t.id)continue;}
-    groups.set(key,{key,truck_id:t.id,truck:t.name,tech_id:t.uid||null,tech:t.uname||'Unassigned',last_restock:lastMark.get(key)||null,parts:new Map()});
+  // Carry quantities survive a partial load and the week boundary.
+  if(restock)for(const c of await all(env,`SELECT c.*,p.name,p.unit FROM inventory_restock_carry c JOIN price_book p ON p.id=c.price_book_id`)){
+    const truck_id=c.group_key.startsWith('truck:')?Number(c.group_key.slice(6)):null;
+    const tid=c.group_key.startsWith('tech:')?Number(c.group_key.slice(5)):null;
+    const t=truck_id?await one(env,'SELECT id,name FROM trucks WHERE id=?',truck_id):null;
+    const u=tid?await one(env,'SELECT id,name FROM users WHERE id=?',tid):truck_id?await one(env,'SELECT id,name FROM users WHERE truck_id=? AND active=1 ORDER BY id LIMIT 1',truck_id):null;
+    const g=group(c.group_key,truck_id,t?.name,u?.id||null,u?.name);if(!g)continue;
+    const p=item(g,c.price_book_id,c.name,c.unit);p.qty+=c.quantity_milli/1000;
+    for(const j of JSON.parse(c.jobs_json||'[]'))job(p,j,j.qty,j.sources||[]);
   }
-  // include groups with a restock mark but nothing used, for office
+  for(const t of await all(env,"SELECT t.id,t.name,(SELECT u.id FROM users u WHERE u.truck_id=t.id AND u.active=1 ORDER BY u.id LIMIT 1) uid,(SELECT u.name FROM users u WHERE u.truck_id=t.id AND u.active=1 ORDER BY u.id LIMIT 1) uname FROM trucks t WHERE t.active=1"))
+    group('truck:'+t.id,t.id,t.name,t.uid||null,t.uname);
   const out=[...groups.values()].map(g=>({key:g.key,truck_id:g.truck_id,truck:g.truck,tech_id:g.tech_id,tech:g.tech,last_restock:g.last_restock,from:g.from||null,
     parts:[...g.parts.values()].filter(p=>Math.abs(p.qty)>1e-9).map(p=>({...p,qty:Math.round(p.qty*1000)/1000,jobs:[...p.jobs.values()].map(j=>({...j,qty:Math.round(j.qty*1000)/1000,sources:[...j.sources]}))})).sort((x,y)=>x.name.localeCompare(y.name))}));
   return {track_trucks:await trackTrucks(env),range,today,week_start:weekStart,groups:out.sort((x,y)=>String(x.truck||x.tech).localeCompare(String(y.truck||y.tech)))};
 }
-
-/** Mark restocked: period marker only. Does not change stock counts. */
-export async function markRestocked(env,a,b={}){
-  human(a);await requireModule(env,'inventory');
-  if(a.readonly)throw err('Sign in to change inventory',403);
-  const key=String(b.group_key||'');
+async function restockAccess(env,a,key){
+  human(a);await requireModule(env,'inventory');if(a.readonly)throw err('Sign in to change inventory',403);
   if(!/^(truck:\d+|tech:\d+|none)$/.test(key))throw err('Choose a truck or tech',400);
   if(technician(a)){
-    const mine=await usedList(env,a,{range:'week'});
-    if(!mine.groups.some(g=>g.key===key)&&key!=='tech:'+a.id){
-      const t=await one(env,'SELECT truck_id FROM users WHERE id=?',a.id);
-      if(!(t?.truck_id&&key==='truck:'+t.truck_id))throw err('You can only mark your own used list',403);
-    }
+    const me=await one(env,'SELECT truck_id FROM users WHERE id=?',a.id);
+    if(key!=='tech:'+a.id&&(!me?.truck_id||key!=='truck:'+me.truck_id))throw err('You can only mark your own used list',403);
   }
-  await env.DB.prepare('INSERT INTO inventory_restock_marks(group_key,actor_id,last_movement_id) VALUES(?,?,coalesce((SELECT max(id) FROM inventory_movements),0))').bind(key,a.id??null).run();
-  await audit(env,a,null,'inventory.mark_restocked','inventory',null,{group_key:key});
+}
+export async function markRestocked(env,a,b={}){
+  const key=String(b.group_key||'');await restockAccess(env,a,key);
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO inventory_restock_marks(group_key,actor_id,last_movement_id) VALUES(?,?,coalesce((SELECT max(id) FROM inventory_movements),0))').bind(key,a.id??null),
+    env.DB.prepare('DELETE FROM inventory_restock_carry WHERE group_key=?').bind(key),
+    auditStmt(env,a,null,'inventory.mark_restocked','inventory',null,{group_key:key})]);
   return {ok:true,group_key:key};
 }
 
 /** Office: move every truck balance back to the Stock room in one batch. Only offered after truck tracking is turned off. */
 export async function returnTruckStock(env,a,b={}){
-  inventoryAdmin(a);
+  inventoryAdmin(a);await requireModule(env,'inventory');
   if(a.readonly)throw err('Sign in to change inventory',403);
   if(await trackTrucks(env))throw err('Turn off "Track stock on trucks" first',409);
   const room=await stockRoomId(env);
@@ -626,28 +578,37 @@ export async function returnTruckStock(env,a,b={}){
 
 /** Used list restock. Marks the period. When truck tracking is on and load=true, also transfers the listed quantities from the Stock room to that truck. */
 export async function restockUsedList(env,a,b={}){
-  const before=b.load===true?await usedList(env,a,{range:'restock'}):null;
-  const marked=await markRestocked(env,a,b);
-  const loaded=[];
-  if(b.load===true&&await trackTrucks(env)){
-    const key=String(b.group_key||'');
-    if(!key.startsWith('truck:'))return {...marked,loaded,note:'No truck for this list'};
-    const truckId=+key.slice(6);
-    const site=await one(env,'SELECT id FROM inventory_sites WHERE truck_id=?',truckId);
-    const room=await stockRoomId(env);
-    const g=before?.groups.find(x=>x.key===key);
-    const stamp=new Date().toISOString();
-    for(const p of g?.parts||[]){
-      if(!(p.qty>0)||!site)continue;
-      const avail=Number((await one(env,'SELECT quantity_milli q FROM inventory_balances WHERE site_id=? AND price_book_id=?',room,p.price_book_id))?.q||0);
-      const q=Math.min(Math.round(p.qty*1000),avail);
-      if(q<=0)continue;
-      try{
-        await env.DB.prepare("INSERT INTO inventory_movements(request_key,price_book_id,movement_type,from_site_id,to_site_id,quantity_milli,actor_id,note) VALUES(?,?,'transfer',?,?,?,?,'Loaded from Stock room (used list restock)')")
-          .bind(`usedload:${key}:${p.price_book_id}:${stamp}`,p.price_book_id,room,site.id,q,a.id).run();
-        loaded.push({price_book_id:p.price_book_id,quantity:q/1000});
-      }catch(e){if(!/UNIQUE/i.test(e.message))throw e;}
+  const key=String(b.group_key||'');await restockAccess(env,a,key);
+  if(!b.load||!await trackTrucks(env))return {...await markRestocked(env,a,b),loaded:[],outstanding:[]};
+  if(!key.startsWith('truck:'))throw err('Choose a truck to load stock',400);
+  const site=await one(env,'SELECT s.id FROM inventory_sites s JOIN trucks t ON t.id=s.truck_id WHERE s.truck_id=? AND t.active=1',Number(key.slice(6)));
+  const room=await stockRoomId(env);if(!site||!room)throw err('Stock location unavailable',409);
+  const mark=Number((await one(env,'SELECT coalesce(max(id),0) id FROM inventory_restock_marks WHERE group_key=?',key)).id);
+  const through=Number((await one(env,'SELECT coalesce(max(id),0) id FROM inventory_movements')).id);
+  const before=await usedList(env,a,{range:'restock',_through:through}),g=before.groups.find(x=>x.key===key);
+  const loaded=[],outstanding=[];
+  const stmts=[sqlAssert(env,'coalesce((SELECT max(id) FROM inventory_restock_marks WHERE group_key=?),0)=?',key,mark),
+    env.DB.prepare('DELETE FROM inventory_restock_carry WHERE group_key=?').bind(key)];
+  for(const p of g?.parts||[]){
+    const wanted=Math.max(0,Math.round(p.qty*1000));if(!wanted)continue;
+    const avail=Number((await one(env,'SELECT quantity_milli q FROM inventory_balances WHERE site_id=? AND price_book_id=?',room,p.price_book_id))?.q||0);
+    const q=Math.min(wanted,Math.max(0,avail));
+    if(q>0){
+      stmts.push(env.DB.prepare(`INSERT INTO inventory_movements(request_key,price_book_id,movement_type,from_site_id,to_site_id,quantity_milli,actor_id,note)
+       VALUES(?,?,'transfer',?,?,?,?,'Loaded from Stock room (used list restock)')`).bind(`usedload2:${key}:${mark}:${through}:${p.price_book_id}`,p.price_book_id,room,site.id,q,a.id));
+      loaded.push({price_book_id:p.price_book_id,quantity:q/1000});
+    }
+    const left=wanted-q;
+    if(left){
+      // Remaining demand is carried forward, including its job-level provenance.
+      let remaining=left;const jobs=[];
+      for(const j of p.jobs){const take=Math.min(remaining,Math.max(0,Math.round(j.qty*1000)));if(take){jobs.push({...j,qty:take/1000});remaining-=take;}if(!remaining)break;}
+      stmts.push(env.DB.prepare('INSERT INTO inventory_restock_carry(group_key,price_book_id,quantity_milli,jobs_json) VALUES(?,?,?,?)').bind(key,p.price_book_id,left,JSON.stringify(jobs)));
+      outstanding.push({price_book_id:p.price_book_id,quantity:left/1000});
     }
   }
-  return {...marked,loaded};
+  stmts.push(env.DB.prepare('INSERT INTO inventory_restock_marks(group_key,actor_id,last_movement_id) VALUES(?,?,?)').bind(key,a.id,through),
+    auditStmt(env,a,null,'inventory.restock_load','inventory',null,{group_key:key,loaded,outstanding}),env.DB.prepare('DELETE FROM inventory_write_guard'));
+  try{await env.DB.batch(stmts);}catch(e){if(/CHECK constraint|insufficient inventory|UNIQUE/i.test(e.message))throw err('Stock or restock list changed while loading; refresh and try again. Nothing was transferred.',409);throw e;}
+  return {ok:true,group_key:key,loaded,outstanding};
 }

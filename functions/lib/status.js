@@ -12,6 +12,15 @@ export const ACTIVE = ['en_route', 'at_job'];
 export const ORDER = { idle: 0, en_route: 1, at_job: 2, complete: 3 };
 export const TECH_LABEL = { idle: 'Idle', en_route: 'En Route', at_job: 'At Job', complete: 'Complete', canceled: 'Canceled' };
 const E = (m, s, data) => Object.assign(new Error(m), { status: s, data });
+// Offline taps must be bounded, ordered and checked against the server state.
+export function offlineStatusAt(value,expected,latest,start){
+  if(value===undefined||value===null)return null;
+  if(!expected||!Number.isSafeInteger(value)||value<Date.now()-7*86400000||value>Date.now()+60000)
+    throw E('Saved status time is invalid or too old. Review the actual time with the office.',409);
+  const at=new Date(value).toISOString().replace(/\.\d+Z$/,'Z');
+  if([latest,start].some(v=>v&&Date.parse(v)>Date.parse(at)))throw E('A more recent status/time exists. Review this saved tap instead of applying it.',409);
+  return at;
+}
 const azDay = iso => new Date(Date.parse(iso) - 7 * 3600e3).toISOString().slice(0, 10);
 async function wf(env) {
   const r = await env.DB.prepare("SELECT value FROM settings WHERE key='workflow'").first();
@@ -95,7 +104,7 @@ export async function applyTechStatus(env, job, to, o = {}) {
   await emit(env, 'job.status_changed', { job_id: job.id, job_no: jobNo(job), from, to, source: o.source || 'office', tech_id: job.tech_id, at, lat: o.lat ?? null, lng: o.lng ?? null });
 
   // One active job per tech: when this job goes At Job, suggest Done for the tech's other active jobs.
-  if (to === 'at_job' && job.tech_id) {
+  if (to === 'at_job' && job.tech_id && !o.noChain) {
     const others = (await env.DB.prepare("SELECT id, job_number FROM jobs WHERE tech_id=? AND id!=? AND status IN ('en_route','at_job')").bind(job.tech_id, job.id).all()).results;
     for (const x of others) {
       const open = await env.DB.prepare("SELECT id FROM job_suggestions WHERE job_id=? AND kind='done' AND resolved IS NULL").bind(x.id).first();

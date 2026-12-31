@@ -41,7 +41,7 @@ try{
   const page=await browser.newPage({viewport:{width:1280,height:800},serviceWorkers:'block'});
   const errors=[],ocrRequests=[];page.on('request',r=>{if(r.url().includes('/vendor/ocr/'))ocrRequests.push(r.url());});page.on('pageerror',e=>{errors.push(e.message);console.log('PAGE ERROR',e.message);});
   const base='http://127.0.0.1:'+server.address().port+'/?as=office@example.com';
-  await page.goto(base+'#/inventory');await page.getByRole('heading',{name:'Inventory',exact:true}).waitFor({timeout:15000});
+  await page.goto(base+'#/inventory');await page.getByRole('heading',{name:/Inventory · Stock room/}).waitFor({timeout:15000});
   await page.getByText('Fixture part',{exact:true}).first().waitFor();
   await page.getByRole('button',{name:'Scan receipt'}).click();
   const receipt=page.locator('#receipt-text');
@@ -83,9 +83,15 @@ try{
   await page.locator('[name=inventory]').check();await page.getByRole('button',{name:'Save settings'}).click();await page.waitForTimeout(300);
   await page.goto(base+'#/schedule');await page.locator('.daygrid-scroll').waitFor({timeout:10000});
   console.log('Desktop schedule horizontal dimensions',await page.locator('.daygrid-scroll').evaluate(e=>({client:e.clientWidth,scroll:e.scrollWidth})));
+  const fifth=await page.locator('.daygrid-scroll').evaluate(e=>{e.scrollLeft=0;const cols=[...e.querySelectorAll('.daygrid-head .daygrid-tech')];const r=cols[4]?.getBoundingClientRect(),b=e.getBoundingClientRect();return {count:cols.length,visible:!!r&&r.right<=b.right+2&&r.left>=b.left-2};});
+  assert.ok(fifth.count>=5&&fifth.visible,'five technician columns should fit at 1280px with the queue closed');
   const last=await page.locator('.daygrid-scroll').evaluate(e=>{e.scrollLeft=e.scrollWidth;const columns=e.querySelectorAll('.daygrid-head .daygrid-tech');const r=columns[columns.length-1].getBoundingClientRect(),b=e.getBoundingClientRect();return {count:columns.length,visible:r.right<=b.right+2&&r.left>=b.left-2};});
   assert.ok(last.count>=5&&last.visible,'last schedule column must be reachable by scrolling');
 
+  await page.goto(base+'#/jobs?f=all');await page.getByRole('heading',{name:'Jobs',exact:true}).waitFor({timeout:15000});
+  assert.ok(await page.locator('tr[data-go]').count()>0);await page.getByRole('button',{name:'Show filter counts'}).click();await page.getByRole('button',{name:'Counts shown'}).waitFor({timeout:15000});
+  await page.locator('tr[data-go] a').first().click();await page.waitForURL(/#\/jobs\/\d+/);
+  console.log('Compact Jobs list, optional filter counts and job detail navigation passed.');
   await page.setViewportSize({width:390,height:844});
   await page.goto('http://127.0.0.1:'+server.address().port+'/?as=alex.tech@example.com#/tech');
   await page.getByRole('heading',{name:/Today ·/}).waitFor({timeout:15000});
@@ -95,7 +101,7 @@ try{
   const duplicate=await page.locator('.sched-agenda tr[data-go]').evaluateAll(rows=>rows.some(r=>{const a=r.querySelector('a[href*="#/jobs/"]');const addr=r.querySelector('.muted.small');return a&&addr&&a.textContent.trim()&&addr.textContent.trim()&&addr.textContent.trim().startsWith(a.textContent.trim());}));
   assert.equal(duplicate,false,'agenda customer/property heading must not repeat street address');
 
-  await page.goto('http://127.0.0.1:'+server.address().port+'/?as=alex.tech@example.com#/inventory');await page.getByRole('heading',{name:'My truck stock'}).waitFor({timeout:15000});
+  await page.goto('http://127.0.0.1:'+server.address().port+'/?as=alex.tech@example.com#/inventory');await page.getByRole('heading',{name:'Stock room',exact:true}).waitFor({timeout:15000});
   assert.deepEqual(errors,[]);
   console.log('Browser smoke passed: office inventory, receipt draft, dispatch, settings, desktop board, mobile Today, mobile truck stock.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

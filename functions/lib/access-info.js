@@ -20,9 +20,9 @@ export async function accessConfig(env, actor) {
 }
 async function config(env) {
   const r = await one(env,"SELECT value FROM settings WHERE key='access_fields'");
-  if (!r) return {fields:DEFAULT_FIELDS,team_job_read:true};
+  if (!r) return {fields:DEFAULT_FIELDS,team_job_read:true,show_unverified_secrets:false};
   const c=JSON.parse(r.value);
-  return {fields:c.fields || DEFAULT_FIELDS,team_job_read:c.team_job_read!==false};
+  return {fields:c.fields || DEFAULT_FIELDS,team_job_read:c.team_job_read!==false,show_unverified_secrets:c.show_unverified_secrets===true};
 }
 export async function saveAccessConfig(env,actor,b) {
   requireAdmin(actor);
@@ -35,7 +35,7 @@ export async function saveAccessConfig(env,actor,b) {
     keys.add(f.key);
     return {key:f.key,label:String(f.label).trim(),type:f.type,visibility:f.visibility,aliases:f.aliases.map(a=>String(a).trim()).filter(a=>a&&a.length<=70)};
   });
-  const c={fields,team_job_read:b.team_job_read};
+  const c={fields,team_job_read:b.team_job_read,show_unverified_secrets:b.show_unverified_secrets===true};
   await env.DB.prepare("INSERT INTO settings(key,value) VALUES('access_fields',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(c)).run();
   return c;
 }
@@ -58,7 +58,7 @@ export function extractField(field, notes) {
 }
 async function job(env, actor,id) {
   if(actor.type!=='user'||(!admin(actor)&&actor.role!=='tech'))throw err('People only',403);
-  const j=await one(env,'SELECT j.id,j.location_id,j.access_code,j.access_notes,j.tenant_phone,l.gate_code,l.access_code loc_code,l.access_notes loc_notes FROM jobs j LEFT JOIN locations l ON l.id=j.location_id WHERE j.id=?',id);
+  const j=await one(env,'SELECT j.id,j.customer_id,j.location_id,j.access_code,j.access_notes,j.tenant_phone,l.gate_code,l.access_code loc_code,l.access_notes loc_notes FROM jobs j LEFT JOIN locations l ON l.id=j.location_id WHERE j.id=?',id);
   if(!j)throw err('Job not found',404);
   if(!admin(actor)&&!(await techCanReadJob(env,actor,id)))throw err('Not your job',403);
   return j;
@@ -68,6 +68,12 @@ export async function jobAccess(env,actor,{id}) {
   const values=await all(env,'SELECT field_key,value,job_id,updated_at FROM access_values WHERE job_id=? OR location_id=? ORDER BY job_id IS NOT NULL DESC',id,j.location_id);
   const notes=await all(env,"SELECT n.body,n.created_at at,'job note' source FROM notes n WHERE n.job_id=? AND n.deleted_at IS NULL"+await notWexSql(env)+" ORDER BY n.created_at DESC LIMIT 100",id);
   notes.push(...await all(env,"SELECT notes body,updated_at at,'visit note' source FROM job_visits WHERE job_id=? AND deleted_at IS NULL AND notes IS NOT NULL ORDER BY updated_at DESC LIMIT 50",id));
+  // Location history, never codes from some other property belonging to the same customer.
+  if(j.location_id){
+    notes.push(...await all(env,"SELECT n.body,n.created_at at,'previous job note' source FROM notes n JOIN jobs h ON h.id=n.job_id WHERE h.location_id=? AND h.id<>? AND n.deleted_at IS NULL"+await notWexSql(env)+" ORDER BY n.created_at DESC LIMIT 100",j.location_id,id));
+    notes.push(...await all(env,"SELECT v.notes body,v.updated_at at,'previous visit note' source FROM job_visits v JOIN jobs h ON h.id=v.job_id WHERE h.location_id=? AND h.id<>? AND v.deleted_at IS NULL AND v.notes IS NOT NULL ORDER BY v.updated_at DESC LIMIT 50",j.location_id,id));
+    notes.push(...await all(env,"SELECT n.body,n.created_at at,'property customer note' source FROM notes n WHERE n.customer_id=? AND n.location_id=? AND n.type='customer' AND n.deleted_at IS NULL"+await notWexSql(env)+" ORDER BY n.created_at DESC LIMIT 50",j.customer_id,j.location_id));
+  }
   if(j.access_notes)notes.push({body:j.access_notes,source:'job instructions'});
   if(j.loc_notes)notes.push({body:j.loc_notes,source:'location instructions'});
   const existing={gate_code:j.gate_code,access_code:j.access_code||j.loc_code,tenant_phone:j.tenant_phone,access_notes:j.access_notes||j.loc_notes};
@@ -76,7 +82,7 @@ export async function jobAccess(env,actor,{id}) {
     const saved=v?.value??existing[f.key]??null;
     const candidates=extractField(f,notes);
     return {...f,value:saved,source:v?(v.job_id?'job':'location'):saved?'existing record':null,
-      candidates:admin(actor)||f.type!=='secret'?candidates:[],requires_review:f.type==='secret'&&candidates.length>0&&!saved,conflict:candidates.length>1};
+      candidates:admin(actor)||f.type!=='secret'||c.show_unverified_secrets?candidates:[],requires_review:f.type==='secret'&&candidates.length>0&&!saved,conflict:candidates.length>1};
   }),location_available:!!j.location_id};
 }
 export async function setJobAccess(env,actor,{id,...b}) {

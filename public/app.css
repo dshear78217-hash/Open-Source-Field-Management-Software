@@ -2096,3 +2096,21 @@ body.layout-new .sched-options{min-width:0}
 #receipt-rows .receipt-source{overflow:visible}
 
 @media print { .used-list .ops-actions, .used-list .used-range, .used-list .used-actions, nav, header, .sidebar { display:none !important; } .used-list .card { break-inside: avoid; border: 1px solid #999; } }
+/* Compact office screens: choose when the service queue takes board width. */
+@media (min-width:901px) and (max-width:1500px){
+  .sched-queue:not(.open){display:none}
+  .sched-queue.open{display:flex}
+  .sq-close{display:inline-flex}
+  .sq-fab{display:inline-flex;align-items:center;gap:6px;position:fixed;right:14px;bottom:14px;z-index:55;padding:10px 16px;border:1px solid var(--line);border-radius:8px;background:var(--red);color:white;font-weight:800;cursor:pointer;box-shadow:0 2px 8px #0002}
+  .sq-fab[aria-expanded="true"]{display:none}
+  .daygrid{--col-w:clamp(130px,calc((100vw - 285px)/var(--col-count,6)),200px)}
+  .sched-body:has(.sched-queue.open) .daygrid{--col-w:clamp(135px,calc((100vw - 580px)/var(--col-count,6)),200px)}
+}
+
+/* v40.34.0: wrap Jobs filter tabs on phones and narrow screens, in both layouts. */
+@media (max-width:900px){
+  #app .row:has(> [data-jobs-tab]){display:flex;flex-wrap:wrap;overflow:visible;max-width:100%;min-width:0;gap:8px}
+  #app .row > [data-jobs-tab]{flex:0 1 auto;max-width:100%;white-space:normal;box-sizing:border-box}
+  #app .row:has(> [data-jobs-tab]) > .sp{flex:1 0 100%;height:0;margin:0}
+  #app .row:has(> [data-jobs-tab]) > .lc-field,#app .row:has(> [data-jobs-tab]) > #jq{max-width:100%;min-width:0}
+}

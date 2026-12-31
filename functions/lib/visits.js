@@ -1,3 +1,4 @@
+import { offlineStatusAt } from './status.js';
 // Multi-visit jobs (migration 0023). One job = one request/job number; it can have several visits.
 // Each visit: its own date + window, techs, planned duration (stored, then window, then 90), tech status and actuals.
 //
@@ -364,7 +365,8 @@ export async function setVisitStatus(env, actor, a, ctx) {
   if ((to === 'canceled' || v.status === 'canceled') && (isTech || actor.role !== 'admin')) throw err('Only the office can cancel a visit or undo a cancellation', 403);
   if (isTech && ORDER[to] < ORDER[v.status]) throw err('Only the office can move a visit backward', 403);
   if (a.expect_status && normVisitStatus(a.expect_status) !== v.status) throw err(`This visit is now ${VISIT_LABEL[v.status]} (someone else changed it). Reload first.`, 409, { current_status: v.status });
-  const at = a.at || nowIso();
+  const queuedAt=offlineStatusAt(a.queued_at,a.expect_status,v.updated_at,v.actual_start);
+  const at = queuedAt || a.at || nowIso();
   if (to === 'canceled' || v.status === 'canceled') await env.DB.prepare(visitStatusOnlySql()).bind(to, at, at, v.id).run();
   else await env.DB.prepare(visitStatusSql(to)).bind(...visitStatusBind(to, at), v.id).run();
   await env.DB.prepare('INSERT INTO job_events (job_id,status,note,source,user_id,lat,lng,at) VALUES (?,NULL,?,?,?,?,?,?)')

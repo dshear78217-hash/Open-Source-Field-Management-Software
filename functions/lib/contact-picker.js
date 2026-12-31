@@ -1,6 +1,6 @@
 // v40.30.0 Contact picker: every phone number on file for one job (or one customer), plus tenant
 // numbers written in the notes of THAT job and its visits. Read-only: SELECT statements only.
-import { must, err, one, all, techCanReadJob } from './core.js';
+import { must, err, one, all, techCanReadJob, techAssignedToJob } from './core.js';
 import { wexNoteSql } from './wex-notes.js';
 
 // North American numbers: 555-555-1234, (555) 555-1234, 5555551234, 555.555.1234, +1 555 555 1234.
@@ -254,7 +254,18 @@ export async function jobContactPicker(env, actor, { id }) {
   const notes = await jobNotes(env, id);
   const rental = cust.customer_type === 'property_manager' || cust.customer_type === 'commercial';
   const fromNotes = noteContacts(notes, { rental });
-  return { job_id: id, items: merge(listed, fromNotes) };
+  let items=merge(listed,fromNotes);
+  if(actor.type==='user'&&actor.role==='tech'){
+    const r=await one(env,"SELECT value FROM settings WHERE key='access_fields'");
+    if(r){let fields;try{fields=JSON.parse(r.value).fields;}catch{fields=[];}
+      if(Array.isArray(fields)){
+        const field=fields.find(f=>f.key==='tenant_phone');
+        const allowed=field?.visibility==='team'||field?.visibility==='assigned'&&await techAssignedToJob(env,actor,id);
+        if(!allowed)items=items.filter(x=>x.role!=='tenant');
+      }
+    }
+  }
+  return { job_id: id, items };
 }
 
 export async function customerContactPicker(env, actor, { id, location_id = null }) {

@@ -1,6 +1,6 @@
-import { operationsUI } from './operations-ui.js?v=40.33.1';
+import { operationsUI } from './operations-ui.js?v=40.34.0';
 import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.33.1';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.34.0';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -400,6 +400,7 @@ async function boot() {
   backdrop?.addEventListener('click', () => { if (navDismiss) navDismiss.close(); else closeMenu(); });
   window.addEventListener('hashchange', route);
   route();
+  flushQueue();
 }
 const TABS = {
   schedule: ['#/', 'Schedule', '<path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2zm-2 8h14v10H5z" fill="currentColor"/>'],
@@ -722,42 +723,75 @@ const techs = async () => (TECHS = await api('/techs'));   // always refetch: a 
 /** Status change. The server answers 409 + a diff when time entries would change; nothing is applied until the person confirms.
  *  Cancel/close of the confirm dialog = no request at all. Offline taps are queued (see queue below). */
 async function setStatus(job, to, pos) {
-  const body = { status: to, expect_status: job.status, ...(pos || {}) };
-  try { return await post(`/jobs/${job.id}/status`, body); }
-  catch (e) {
-    if (e.offline) {
-      if (!confirm(`You're offline.\n\nSave "${TECH[to]}" for #${job.job_no} and send it when you're back online? It will set Actual start/end then.`)) return null;
-      queueTap({ id: job.id, status: to, expect_status: job.status, confirm: true, queued_at: Date.now() }); toast('Saved offline. Will send when online.'); return null;
-    }
-    if (!e.data?.needs_confirmation) throw e;
-    const d = e.data.diff, t = x => x ? fmtAt(x) : '—';
-    const msg = [`Change ${d.job_no}: ${d.from_label} → ${d.to_label}?`, '', `Actual start: ${t(d.actual_start.from)} → ${t(d.actual_start.to)}`, `Actual end: ${t(d.actual_end.from)} → ${t(d.actual_end.to)}`, `Job time: ${mins(d.job_time_min.from)} → ${mins(d.job_time_min.to)}`, '', ...d.other, '', 'OK applies it. Cancel (or closing this box) changes nothing.'].join('\n');
-    if (!confirm(msg)) { toast('No change made'); return null; }
-    return await post(`/jobs/${job.id}/status`, { ...body, confirm: true });
+  const path=`/jobs/${job.id}/status`;
+  const body={status:to,expect_status:job.status,...(pos||{})};
+  try{return await post(path,body);}
+  catch(e){
+    if(e.offline)return saveOfflineTap(job,to,null,body);
+    if(!e.data?.needs_confirmation)throw e;
+    const d=e.data.diff,t=x=>x?fmtAt(x):'—';
+    const msg=[`Change ${d.job_no}: ${d.from_label} → ${d.to_label}?`,'',`Actual start: ${t(d.actual_start.from)} → ${t(d.actual_start.to)}`,`Actual end: ${t(d.actual_end.from)} → ${t(d.actual_end.to)}`,`Job time: ${mins(d.job_time_min.from)} → ${mins(d.job_time_min.to)}`,'',...d.other,'','OK applies it. Cancel changes nothing.'].join('\n');
+    if(!confirm(msg)){toast('No change made');return null;}
+    try{return await post(path,{...body,confirm:true});}
+    catch(e){if(e.offline)return saveOfflineTap(job,to,null,body);throw e;}
   }
 }
-const TAPQ = 'fsmQueue';
+const TAPQ='fsmQueue';
 const queueOwner=()=>ME?.email||String(ME?.id||'');
-const queueTap=t=>localStorage[TAPQ]=JSON.stringify([...JSON.parse(localStorage[TAPQ]||'[]'),{...t,owner:queueOwner(),key:crypto.randomUUID()}]);
+const queueRead=()=>{try{const q=JSON.parse(localStorage[TAPQ]||'[]');return Array.isArray(q)?q:[];}catch{return [];}};
+const queueWrite=q=>{localStorage[TAPQ]=JSON.stringify(q);};
+const queuePath=t=>'/jobs/'+t.id+(t.visit_id?'/visits/'+t.visit_id:'')+'/status';
+const queueGroup=t=>t.id+':'+(t.visit_id||'job');
+function saveOfflineTap(job,to,visit_id,body){
+  if(!ME||!confirm(`Offline. Save "${TECH[to]||to}" for #${job.job_no||job.id} using the time of this tap? It will sync when connected, or ask for review if the status changed.`))return null;
+  try{
+    const owner=queueOwner(),q=queueRead(),g=queueGroup({id:job.id,visit_id});
+    const prior=q.filter(t=>t.owner===owner&&queueGroup(t)===g).at(-1);
+    if(prior?.review){toast('Review the earlier saved status first');return null;}
+    if(prior?.status===to){toast('This status is already saved');return null;}
+    queueWrite([...q,{id:job.id,visit_id,status:to,expect_status:prior?.status||body.expect_status,confirm:true,
+      queued_at:Date.now(),owner,key:crypto.randomUUID(),job_no:job.job_no}]);
+    toast('Saved offline. It will sync when online.');
+    refreshQueueBanner();
+  }catch(e){toast('Status was NOT saved: '+e.message);}
+  return null;
+}
+function queueBannerHtml(){
+  const q=queueRead().filter(t=>t?.owner===queueOwner());
+  return q.length?`<div class="banner"><b>${q.length} saved status tap(s)</b> · ${q.filter(t=>t.review).length} need review <button class="btn ghost sm" id="queue-review">Review / sync</button></div>`:'';
+}
+function refreshQueueBanner(){const el=$('#offline-status-banner');if(el){el.innerHTML=queueBannerHtml();el.querySelector('#queue-review')?.addEventListener('click',openQueueReview);}}
+function openQueueReview(){
+  const q=queueRead().filter(t=>t?.owner===queueOwner());
+  const d=dlgBox(`<h2>Saved offline status taps</h2><p class="small muted">If a job has changed, check the current status before discarding a saved tap. Retrying never overrides the server's status or time checks.</p>${q.map(t=>`<div class="row" style="flex-wrap:wrap"><a href="#/jobs/${t.id}">Job ${esc(t.job_no||t.id)}${t.visit_id?' · Visit '+esc(t.visit_id):''}</a><b>${esc(TECH[t.status]||t.status)}</b><small>${esc(new Date(t.queued_at).toLocaleString())}</small><span class="small">${esc(t.review?t.error||'Needs review':'Pending')}</span><button class="btn ghost sm" data-discard-tap="${esc(t.key)}">Discard</button>${t.review?`<button class="btn ghost sm" data-retry-tap="${esc(t.key)}">Retry</button>`:''}</div>`).join('')||'Nothing waiting.'}<div class="row"><button class="btn" id="sync-taps">Sync now</button><button class="btn ghost" data-dismiss>Close</button></div>`);
+  d.querySelectorAll('[data-discard-tap]').forEach(b=>b.onclick=()=>{if(confirm('Discard this saved status without changing the job?')){queueWrite(queueRead().filter(t=>!(t.owner===queueOwner()&&t.key===b.dataset.discardTap)));d.close();refreshQueueBanner();openQueueReview();}});
+  d.querySelectorAll('[data-retry-tap]').forEach(b=>b.onclick=()=>{queueWrite(queueRead().map(t=>t.owner===queueOwner()&&t.key===b.dataset.retryTap?{...t,review:false,error:null}:t));d.close();flushQueue();});
+  d.querySelector('#sync-taps').onclick=()=>{d.close();flushQueue();};
+}
 let flushingQueue=false;
-async function flushQueue() {
+async function flushQueue(){
   if(flushingQueue||!ME||!navigator.onLine)return;
-  flushingQueue=true;
-  try {
-    const owner=queueOwner(), q=JSON.parse(localStorage[TAPQ]||'[]');
-    for(const t of q.filter(x=>x.owner===owner&&!x.review)) {
-      try {
-        await api('/jobs/'+t.id+'/status',{method:'POST',headers:{'Idempotency-Key':t.key},body:{status:t.status,expect_status:t.expect_status,confirm:t.confirm}});
-        localStorage[TAPQ]=JSON.stringify(JSON.parse(localStorage[TAPQ]||'[]').filter(x=>x.key!==t.key)); toast('Sent saved status');
-      } catch(e) {
+  flushingQueue=true;const owner=queueOwner();let sent=0;const blocked=new Set();
+  try{
+    for(const t of queueRead().filter(x=>x?.owner===owner)){
+      if(t.review){blocked.add(queueGroup(t));continue;}
+      if(blocked.has(queueGroup(t)))continue;
+      try{
+        await api(queuePath(t),{method:'POST',headers:{'Idempotency-Key':t.key},body:{status:t.status,expect_status:t.expect_status,confirm:t.confirm,queued_at:t.queued_at}});
+        queueWrite(queueRead().filter(x=>!(x.owner===owner&&x.key===t.key)));sent++;
+      }catch(e){
         if(e.offline||e.status>=500||e.status===429)break;
-        localStorage[TAPQ]=JSON.stringify(JSON.parse(localStorage[TAPQ]||'[]').map(x=>x.key===t.key?{...x,review:true}:x));toast('Saved status needs review: '+e.message);
+        blocked.add(queueGroup(t));
+        queueWrite(queueRead().map(x=>x.owner===owner&&x.key===t.key?{...x,review:true,error:e.message}:x));
+        toast('Saved status needs review: '+e.message);
       }
     }
-  } finally {flushingQueue=false;}
+  }finally{flushingQueue=false;refreshQueueBanner();if(sent){toast('Sent '+sent+' saved status tap(s)');if(location.hash.startsWith('#/tech'))route();}}
 }
-window.addEventListener('online', flushQueue);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.33.1').catch(() => {});
+window.addEventListener('online',flushQueue);
+window.addEventListener('focus',flushQueue);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.34.0').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -817,7 +851,9 @@ const visitRollLine = j => (j.visit_count > 1 || j.total_actual_min || j.in_prog
 /** Per-visit tech status: a job with one visit keeps the job-level flow (status + invoice prompt); 2+ visits move only that visit. */
 async function setVisitStatus(j, v, to, pos) {
   if ((j.visit_count || 0) <= 1) return setStatus({ ...j, status: j.job_tech_status || j.status }, to, pos);
-  return post(`/jobs/${j.id}/visits/${v.id || v}/status`, { status: to, expect_status: v.status || undefined, ...(pos || {}) });
+  const body={status:to,expect_status:v.status||undefined,...(pos||{})};
+  try{return await post(`/jobs/${j.id}/visits/${v.id||v}/status`,body);}
+  catch(e){if(e.offline)return saveOfflineTap(j,to,v.id||v,body);throw e;}
 }
 function visitForm(j, tl, v = {}) {
   const on = new Set(v.tech_ids || (v.id ? [] : [j.tech_id].filter(Boolean)));
@@ -1839,7 +1875,7 @@ async function schedule() {
       ${d.suggestions.map(x => `<div class="alert">📍 GPS says ${x.job_id ? jn({ id: x.job_id, job_no: x.job_no }) : `<b>${x.job_no || ''}</b>`} ${esc(x.customer)} looks done <button class="btn ok sm" data-sg="${x.id}" data-acc="1">Mark Done…</button> <button class="btn ghost sm" data-sg="${x.id}" data-acc="0">Dismiss</button></div>`).join('')}
       ${d.invoice_prompts.map(p => `<div class="alert">🧾 ${jn({ id: p.id, job_no: p.job_no })} ${esc(p.customer)} is complete: <a href="#/jobs/${p.id}">dictate the invoice</a></div>`).join('')}
       ${d.flags_due.length ? `<div class="alert">🚩 <a href="#/flags">${d.flags_due.length} follow-up flag(s) due</a></div>` : ''}</div>` : ''}
-    <div class="sched-body${queue ? ' has-queue' : ''}"><div class="sched-main">${grid}</div>${queue && canPlace() ? queueAside(queue, qs().get('queue') === '1' && matchMedia('(max-width:900px)').matches) : ''}</div>
+    <div class="sched-body${queue ? ' has-queue' : ''}"><div class="sched-main">${grid}</div>${queue && canPlace() ? queueAside(queue, qs().get('queue') === '1' && matchMedia('(max-width:1500px)').matches) : ''}</div>
   </div>`, _rt)) return;
   SQ = { items: queue ? [...(queue.items || []), ...(queue.upcoming || [])] : [], techs, date };
   document.querySelector('.sq-upcoming')?.addEventListener('toggle', e => { if (e.target.isConnected) SQ_UPCOMING_OPEN = e.target.open; });
@@ -1950,16 +1986,16 @@ async function jobsPage() {
   const lp = lc.params({ q });
   if (jobLabelFilter) lp.set('label', jobLabelFilter);
   if (f === 'open') lp.set('open', '1'); else if (f === 'closed') lp.set('closed', '1'); else if (f === 'unbilled') lp.set('uninvoiced', '1');
-  lp.set('facets', '1');
+  lp.set('compact', '1');
   const data = await api('/jobs?' + lp.toString());
   const rows = data.items || [];
-  const facets = data.facets || null;
+  let facets = null;
   const fc = (group, key) => facets && facets[group] ? ` (${facets[group][key] ?? 0})` : '';
   const pager = lc.pager(data, 'jobs');
   if (!setApp(`<div class="row"><h1>Jobs</h1><span class="sp"></span><a class="btn red big" href="#/jobs/new">+ New request</a></div>
-    <div class="row" style="margin-bottom:12px">${[['open', 'Open'], ['closed', 'Closed/Complete'], ...(ME.role === 'admin' ? [['unbilled', 'Completed, not invoiced']] : []), ['all', 'All']].map(([k, t]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/jobs?f=${k}&q=${encodeURIComponent(q)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}">${t}${fc('status', k)}</a>`).join('')}<span class="sp"></span>
+    <div class="row" style="margin-bottom:12px">${[['open', 'Open'], ['closed', 'Closed/Complete'], ...(ME.role === 'admin' ? [['unbilled', 'Completed, not invoiced']] : []), ['all', 'All']].map(([k, t]) => `<a data-jobs-tab="${k}" data-jobs-label="${esc(t)}" class="qchip ${f === k ? 'on' : ''}" href="#/jobs?f=${k}&q=${encodeURIComponent(q)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}">${t}${fc('status', k)}</a>`).join('')}<span class="sp"></span>
       <label class="lc-field"><select id="jobs-label-filter" aria-label="Filter by job type"><option value="">All job types${fc('labels', '')}</option>${TYPE_CATALOG_UI.filter(([k]) => k !== 'oncall').map(([, , lab]) => '<option value="' + esc(lab) + '"' + (lab === jobLabelFilter ? ' selected' : '') + '>' + esc(lab) + fc('labels', lab) + '</option>').join('')}</select></label>
-      <form id="jq" class="row cust-search"><input name="q" value="${esc(q)}" placeholder="Customer, address or job #"><button class="btn">Search</button></form></div>
+      <form id="jq" class="row cust-search"><input name="q" value="${esc(q)}" placeholder="Customer, address or job #"><button class="btn">Search</button></form><button class="btn ghost sm" id="jobs-counts" type="button">Show filter counts</button></div>
     ${lc.html(data.date_range)}${pager}
     <div class="card"><table class="sl"><tr><th>Job #</th><th>Type</th><th>Customer / job</th><th>Appointment</th><th>Tech</th><th>Status</th></tr>${rows.map(j => `<tr data-go="${j.id}" class="${jobTypeClass(j)}${!j.tech_id && j.scheduled_start ? ' unassigned' : ''}"><td data-label="Job #"><a class="jn" href="#/jobs/${j.id}">${j.job_no}</a></td><td data-label="Type">${typeLbl(j)}</td>
       <td data-label="Customer"><a href="#/jobs/${j.id}">${esc(j.customer)}</a><div class="small muted">${esc(j.summary)}</div>${j.unbilled_reason ? `<div class="small unbilled-tag">${j.unbilled_reason === 'zero_invoice' ? 'Only a $0 invoice' : 'No invoice'}</div>` : ''}</td><td data-label="Appointment">${j.scheduled_start ? j.scheduled_start.replace('T', ' ') : '<span class="muted">In queue</span>'}${j.work_date && ['work_asc', 'work_desc'].includes(lc.sort) ? '<div class="small muted">Work date: ' + esc(j.work_date) + '</div>' : ''}</td><td data-label="Tech" title="${esc(j.tech || '')}">${esc(j.tech ? shortTech({ name: j.tech, nickname: j.tech_nickname }) : '—')}</td><td data-label="Status">${pill(j.status)}</td></tr>`).join('') || '<tr><td colspan=6 class="muted">No jobs</td></tr>'}</table>
@@ -1967,12 +2003,21 @@ async function jobsPage() {
     </div>${data.pages > 1 ? pager : ''}`, _rt)) return;
   $('#jq').onsubmit = e => { e.preventDefault(); location.hash = `#/jobs?f=${f}&q=${encodeURIComponent(e.target.q.value)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}`; };
   $('#jobs-label-filter').onchange = e => { location.hash = changeHash({ label: e.target.value, page: '' }); };
-  if (facets && facets.date_ranges) {
-    document.querySelectorAll('[data-lc="jobs"] [data-lc-date] option').forEach(o => {
-      const n = facets.date_ranges[o.value];
-      if (n != null && !/\(\d+\)$/.test(o.textContent)) o.textContent = o.textContent.replace(/\s*\(\d+\)$/, '') + ` (${n})`;
-    });
-  }
+  $('#jobs-counts').onclick=async()=>{
+    const button=$('#jobs-counts');button.disabled=true;button.textContent='Counting…';
+    try{
+      const fp=new URLSearchParams(lp);fp.set('facets_only','1');
+      const result=await api('/jobs?'+fp.toString());
+      if(_rt!==ROUTE_GEN)return;
+      facets=result.facets;
+      document.querySelectorAll('[data-jobs-tab]').forEach(el=>{el.textContent=el.dataset.jobsLabel+fc('status',el.dataset.jobsTab);});
+      document.querySelectorAll('#jobs-label-filter option').forEach(o=>{o.textContent=o.textContent.replace(/\s*\(\d+\)$/,'')+fc('labels',o.value);});
+      if(facets?.date_ranges)document.querySelectorAll('[data-lc="jobs"] [data-lc-date] option').forEach(o=>{
+        const n=facets.date_ranges[o.value];if(n!=null)o.textContent=o.textContent.replace(/\s*\(\d+\)$/,'')+` (${n})`;
+      });
+      button.textContent='Counts shown';
+    }catch(e){if(_rt===ROUTE_GEN){toast(e.message);button.disabled=false;button.textContent='Show filter counts';}}
+  };
   lc.bind();
   document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
 }
@@ -2834,12 +2879,11 @@ async function techView() {
   jobs.sort((a, b) => String(a.scheduled_start || '').localeCompare(String(b.scheduled_start || '')));
   const mine = jobs.filter(j => j.status !== 'canceled');
   const prompts = mine.filter(j => j.invoice_prompt);
-  let queued = 0;
-  try { queued = JSON.parse(localStorage[TAPQ] || '[]').filter(t => t && t.owner === queueOwner()).length; } catch {}
+
   const clk = clock || { clocked_in: false, today_minutes: 0 };
   const clockCard = clk.unavailable ? '<div class="card tclock">Time clock unavailable: ' + esc(clk.error || '') + '</div>' : `<div class="card tclock"><div class="row"><div><b>${clk.clocked_in ? '🟢 Clocked in' : '⚪ Clocked out'}</b><div class="small muted">${clk.clocked_in && clk.since ? 'since ' + fmtAt(clk.since) + ' · ' : ''}${mins(clk.today_minutes || 0)} today</div></div><span class="sp"></span>
     <button class="btn ${clk.clocked_in ? '' : 'ok'}" id="clk">${clk.clocked_in ? 'Clock out' : 'Clock in'}</button></div>${clk.require_shop_geofence ? '<div class="small muted">Shop geofence is on: clock in/out at the shop.</div>' : ''}</div>`;
-  const banners = `${queued ? `<div class="banner">${queued} status tap(s) saved offline, waiting for signal.</div>` : ''}
+  const banners = `<div id="offline-status-banner">${queueBannerHtml()}</div>
   ${prompts.map(j => `<div class="banner">🧾 <b>${esc(j.job_no || ('Job #' + j.id))}</b> is complete. <a href="#/jobs/${j.id}">Dictate the invoice →</a></div>`).join('')}`;
   const fullAddr = j => { const a = String(withUnit(j.address || '', j.unit || '')).trim(); return a ? (j.city ? `${a}, ${j.city}` : a) : ''; };
   const phoneCards = mine.map(j => {
@@ -2872,6 +2916,7 @@ async function techView() {
   if (!setApp(isPhone()
     ? `<h1 class="ph-day">Today · ${today()}</h1>${clockCard}${banners}${phoneCards}`
     : `<h1>My day · ${today()}</h1>${clockCard}${banners}${deskCards}`, _rt)) return;
+  refreshQueueBanner();
   if($('#clk'))$('#clk').onclick = async () => {
     const pos = await getPos();
     try { await post('/time/clock', { action: clock.clocked_in ? 'out' : 'in', ...(pos || {}) }); toast(clock.clocked_in ? 'Clocked out' : 'Clocked in'); route(); } catch (e) { toast(e.message); } };
@@ -4609,7 +4654,7 @@ function accessPanelHtml(access,error) {
   return '<section class="access-panel"><div class="row"><h3>Property access</h3><span class="sp"></span>'+(admin?'<button class="btn ghost sm" data-access-config>Customize</button>':'')+'</div>'
     +access.fields.map(f=>{
       const candidates=f.candidates||[];
-      const candidateRows=candidates.map(c=>`<div class="access-candidate"><span>${esc(c.value)} <small>· ${esc(c.source)}</small></span>${admin?`<button type="button" class="btn ghost sm" data-accept-candidate="${esc(c.value)}">Use</button>`:''}</div>`).join('');
+      const candidateRows=candidates.map(c=>`<div class="access-candidate"><span>${esc(c.value)} <small>· ${esc(c.source)}${c.at?' · '+esc(String(c.at).slice(0,10)):''}</small></span>${admin?`<button type="button" class="btn ghost sm" data-accept-candidate="${esc(c.value)}">Use</button>`:''}</div>`).join('');
       const shown=f.value?(f.type==='phone'?`<a href="tel:${esc(scheduleTelHref(f.value))}">${esc(f.value)}</a>`:esc(f.value)):'<span class="muted">Not on file</span>';
       return `<div class="access-field"><div class="access-label">${esc(f.label)}${f.source?' <small>· '+esc(f.source)+'</small>':''}</div><div class="access-value">${shown}</div>
         ${f.conflict?'<div class="access-warning">Conflicting note suggestions — check with office.</div>':''}
@@ -4620,16 +4665,16 @@ function accessPanelHtml(access,error) {
 }
 async function openAccessConfig() {
   let c;try{c=await api('/settings/access-fields');}catch(e){toast(e.message);return;}
-  const d=dlgBox('<div class="access-config"><h2>Access fields & team visibility</h2><label class="inl"><input type="checkbox" id="team-access-read"> All technicians can read every job, even unscheduled jobs</label><div id="access-defs"></div><div class="row"><button class="btn ghost" id="access-add">+ Add field</button><span class="sp"></span><button class="btn" id="access-config-save">Save settings</button></div></div>');
+  const d=dlgBox('<div class="access-config"><h2>Access fields & team visibility</h2><label class="inl"><input type="checkbox" id="team-access-read"> All technicians can read every job, even unscheduled jobs</label><label class="inl"><input type="checkbox" id="access-unverified"> Show unverified codes from property history to permitted technicians (clearly labeled)</label><div id="access-defs"></div><div class="row"><button class="btn ghost" id="access-add">+ Add field</button><span class="sp"></span><button class="btn" id="access-config-save">Save settings</button></div></div>');
   const host=d.querySelector('#access-defs');
-  d.querySelector('#team-access-read').checked=c.team_job_read;
+  d.querySelector('#team-access-read').checked=c.team_job_read;d.querySelector('#access-unverified').checked=!!c.show_unverified_secrets;
   const fieldRow=f=>`<div class="access-def"><input data-f="key" aria-label="Field key" placeholder="field_key" value="${esc(f.key||'')}"><input data-f="label" aria-label="Field label" placeholder="Field label" value="${esc(f.label||'')}"><select data-f="type" aria-label="Type">${['secret','phone','text'].map(v=>`<option ${f.type===v?'selected':''}>${v}</option>`).join('')}</select><select data-f="visibility" aria-label="Visibility">${['team','assigned','office'].map(v=>`<option value="${v}" ${f.visibility===v?'selected':''}>${({team:'All techs',assigned:'Assigned techs',office:'Office only'})[v]}</option>`).join('')}</select><input data-f="aliases" aria-label="Note labels" placeholder="Note labels, comma separated" value="${esc((f.aliases||[]).join(', '))}"><button class="btn ghost sm" type="button" data-remove-field aria-label="Remove field">Remove</button></div>`;
   host.innerHTML=c.fields.map(fieldRow).join('');
   host.addEventListener('click',e=>{if(e.target.matches('[data-remove-field]'))e.target.closest('.access-def').remove();});
   d.querySelector('#access-add').onclick=()=>host.insertAdjacentHTML('beforeend',fieldRow({type:'text',visibility:'team'}));
   d.querySelector('#access-config-save').onclick=async()=>{
     const fields=[...host.querySelectorAll('.access-def')].map(r=>{const f={};r.querySelectorAll('[data-f]').forEach(e=>f[e.dataset.f]=e.value);f.aliases=f.aliases.split(',').map(s=>s.trim()).filter(Boolean);return f;});
-    try{await api('/settings/access-fields',{method:'PUT',body:{fields,team_job_read:d.querySelector('#team-access-read').checked}});toast('Access settings saved');d.close();SCHED_CACHE.clear();}catch(e){toast(e.message);}
+    try{await api('/settings/access-fields',{method:'PUT',body:{fields,team_job_read:d.querySelector('#team-access-read').checked,show_unverified_secrets:d.querySelector('#access-unverified').checked}});toast('Access settings saved');d.close();SCHED_CACHE.clear();}catch(e){toast(e.message);}
   };
 }
 document.addEventListener('click', e => {
