@@ -1,7 +1,7 @@
 // Offline shell only. Do not retain authenticated API, invoice, payment, or attachment responses.
 const PREFIX = new URL(self.registration.scope).pathname.replace(/\/$/, '');
-const SHELL = 'fsm-shell-v40.35.0';
-const FILES = [PREFIX+'/',PREFIX+'/app.js?v=40.35.0',PREFIX+'/app.css?v=40.35.0',PREFIX+'/operations-ui.js?v=40.35.0',PREFIX+'/receipt-parser.js',PREFIX+'/brand.js?v=40.35.0',PREFIX+'/list-controls.js?v=40.35.0',PREFIX+'/logo.svg',PREFIX+'/favicon.svg',PREFIX+'/manifest.webmanifest'];
+const SHELL = 'fsm-shell-v40.35.1';
+const FILES = [PREFIX+'/',PREFIX+'/app.js?v=40.35.1',PREFIX+'/app.css?v=40.35.1',PREFIX+'/operations-ui.js?v=40.35.1',PREFIX+'/receipt-parser.js',PREFIX+'/brand.js?v=40.35.1',PREFIX+'/list-controls.js?v=40.35.1',PREFIX+'/logo.svg',PREFIX+'/favicon.svg',PREFIX+'/manifest.webmanifest'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())); });
 self.addEventListener('activate', e => e.waitUntil((async()=>{
   for (const k of await caches.keys()) if (k.startsWith('fsm-') && k!==SHELL) await caches.delete(k);

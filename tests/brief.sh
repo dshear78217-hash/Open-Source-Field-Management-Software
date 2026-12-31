@@ -28,8 +28,8 @@ check "duplicate open job at same customer/address refused" "$(code -H "$H" -d '
 check "refused duplicate left the queue unchanged" "$(curl -s $A/work-queue | j 'd["counts"]["all"]')" "$QN"
 echo "== several open requests per customer: soft warning, not a block"
 W=$(curl -s -H "$H" -d '{"customer_id":12,"location_id":12,"summary":"Thermostat question","label":"CALLBACK"}' $A/jobs)
-check "warning lists the customer's open jobs" "$(echo "$W" | j 'd["error"]["data"]["duplicate_warning"] and [o["job_no"] for o in d["error"]["data"]["open_jobs"]]==["J-10013","J-10017","J-10026"]')" True
-check "warning text names job #, type" "$(echo "$W" | j '"J-10013 Service call, J-10017 Proposal" in d["error"]["message"]')" True
+check "warning lists the customer's open jobs" "$(echo "$W" | j 'd["error"]["data"]["duplicate_warning"] and [o["job_no"] for o in d["error"]["data"]["open_jobs"]]==["J-10026","J-10017","J-10013"]')" True
+check "warning text names job #, type" "$(echo "$W" | j '"J-10026 Service call, J-10017 Proposal, J-10013 Service call" in d["error"]["message"]')" True
 check "nothing was created by the warning" "$(curl -s "$A/jobs?customer_id=12&open=1" | j 'len(d)')" 3
 C1=$(post '{"customer_id":12,"location_id":12,"summary":"Thermostat question","label":"CALLBACK","create_anyway":true,"requested_window":"Tomorrow","duration_min":45}' $A/jobs)
 check "create_anyway creates a 3rd open request" "$(curl -s "$A/jobs?customer_id=12&open=1" | j 'len(d)')" 4

@@ -1,5 +1,11 @@
 # Changelog
 
+## v40.35.1 - 2026-12-31
+
+- Enrolling a maintenance plan now saves the next visit date, so the plan appears in the office upcoming list and its alert.
+- Integration checks follow current behavior: team job reads, the service queue, work-date order, office-only customer records, and the read-only agent proposal preview. Agents still cannot present a proposal.
+- The backup manifest check reads the current app version.
+
 ## v40.35.0 - 2026-12-31
 
 - Invoice list: filter by days past due (1–30, 31–60, 61–90, 90+) and sort most overdue first.

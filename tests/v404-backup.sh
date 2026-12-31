@@ -12,7 +12,8 @@ AGK=$(curl -s -H 'content-type: application/json' -d '{"name":"v404 agent","scop
 check "admin download (200)" "$(curl -s -D $T/h -o $T/b.zip -w '%{http_code}' $A/admin/backup)" 200
 check "zip content type" "$(grep -i '^content-type' $T/h | tr -d '\r' | awk '{print $2}')" application/zip
 python3 - "$T/b.zip" > $T/out <<'PY'
-import sys, zipfile, json, csv, io
+import sys, zipfile, json, csv, io, re
+ver = re.search(r"APP_VERSION = '([^']+)'", open('functions/lib/backup.js').read()).group(1)
 z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); print('testzip', z.testzip())
 m = json.loads(z.read('manifest.json')); d = json.loads(z.read('data.json'))
 need = ['customers', 'locations', 'jobs', 'documents', 'users', 'agreements', 'notes']
@@ -21,7 +22,7 @@ print('counts', all(m['row_counts'][t] == len(d['tables'][t]['rows']) for t in m
 blob = z.read('data.json').decode() + ''.join(z.read(f).decode('utf-8-sig') for f in n if f.endswith('.csv'))
 cols = set(c for t in d['tables'].values() for r in t['rows'][:1] for c in r)
 print('nosecret', not any(k in c.lower() for c in cols for k in ['password', 'token', 'secret', 'key_hash', 'api_key']))
-print('meta', bool(m['schema_version']) and m['app_version'] == '40.4' and 'Arizona' in m['exported_at_phoenix'])
+print('meta', bool(m['schema_version']) and m['app_version'] == ver and 'Arizona' in m['exported_at_phoenix'])
 print('csvrows', len(list(csv.reader(io.StringIO(z.read('csv/customers.csv').decode('utf-8-sig'))))) - 1 == m['row_counts']['customers'])
 PY
 check "zip valid" "$(grep testzip $T/out)" "testzip None"

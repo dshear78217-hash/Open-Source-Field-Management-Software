@@ -1,6 +1,6 @@
-import { operationsUI } from './operations-ui.js?v=40.35.0';
+import { operationsUI } from './operations-ui.js?v=40.35.1';
 import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.35.0';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.35.1';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -791,7 +791,7 @@ async function flushQueue(){
 window.addEventListener('online',flushQueue);
 window.addEventListener('focus',flushQueue);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.35.0').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.35.1').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
