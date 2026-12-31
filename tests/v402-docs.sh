@@ -56,7 +56,10 @@ check "public proposal page has a sign pad" "$(curl -s $B/invoice/$TOK | grep -c
 check "proposal public page has no How to pay" "$(curl -s $B/invoice/$TOK | grep -c 'How to pay')" 0
 check "public proposal PDF is a PDF" "$(curl -s $B/invoice/$TOK/pdf | head -c 4)" "%PDF"
 check "office proposal PDF is a PDF" "$(curl -s $A/documents/$P1/invoice-pdf | head -c 4)" "%PDF"
-check "agent cannot present a proposal (403)" "$(code -H "$AG" "$A/documents/$P1/email-preview?origin=$B")" 403
+PVAG=$(curl -s -H "$AG" "$A/documents/$P1/email-preview?origin=$B")
+check "agent proposal preview is read-only and mints no link" "$(echo "$PVAG" | j 'str(d.get("read_only"))+"|"+str(d.get("link"))')" "True|None"
+check "agent cannot present a proposal (403)" "$(code -H "$AG" -H "$H" -d '{"status":"sent"}' $A/documents/$P1/mark)" 403
+check "agent present left the proposal presented by the office" "$(curl -s $A/documents/$P1 | j 'd["proposal_status"]')" presented
 
 echo "== M3 signing"
 check "agent cannot sign (403)" "$(code -X POST -H "$AG" -H "$H" -d "$(signbody)" $A/documents/$P1/sign)" 403

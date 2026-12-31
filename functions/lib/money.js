@@ -1,4 +1,4 @@
-import { isOverdue, daysOverdue } from './overdue.js';
+import { isOverdue, daysOverdue, daysPastDue, agingBucket } from './overdue.js';
 // Money view: read-only reporting computed from FSM invoices and payments. QuickBooks stays the official books; nothing here posts or changes anything.
 // Invoices counted: kind=invoice with status final / sent / paid (drafts and void are ignored). Invoice date = finalized date (Arizona), else created date.
 import { must, err, all, getWorkflow } from './core.js';
@@ -10,7 +10,7 @@ const r2 = n => Math.round((n + 1e-9) * 100) / 100;
 const day = ts => ts ? AZ(Date.parse(ts)) : null;
 const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
 export const BUCKETS = ['current', 'd1_30', 'd31_60', 'd61_90', 'd90_plus'];
-const bucketOf = (age, terms) => age <= terms ? 'current' : age - terms <= 30 ? 'd1_30' : age - terms <= 60 ? 'd31_60' : age - terms <= 90 ? 'd61_90' : 'd90_plus';
+const bucketOfDue = (due, asOf) => agingBucket(daysPastDue(due, asOf));
 
 export function resolveRange(a = {}) {
   const today = AZ(Date.now()), [y, m] = today.split('-').map(Number), pad = n => String(n).padStart(2, '0');
@@ -60,11 +60,12 @@ export async function report(env, actor, a = {}) {
     const paid = (paidBy[d.id] || []).filter(p => p.paid_at <= rg.as_of).reduce((s, p) => s + p.amount, 0);
     const bal = r2(d.total - paid);
     if (bal <= 0.004) continue;
-    const b = bucketOf(dayDiff(rg.as_of, d.date), terms);
+    const past = daysPastDue(d.due_date, rg.as_of);
+    const b = bucketOfDue(d.due_date, rg.as_of);
     ar.totals[b] = r2(ar.totals[b] + bal);
     const c = (ar.customers[d.customer_id] ||= { customer_id: d.customer_id, customer: d.customer, ...Object.fromEntries(BUCKETS.map(x => [x, 0])), total: 0, invoices: [] });
     c[b] = r2(c[b] + bal); c.total = r2(c.total + bal);
-    c.invoices.push({ document_id: d.id, number: d.number, date: d.date, job_no: d.job_number || null, total: d.total, balance: bal, age_days: dayDiff(rg.as_of, d.date), bucket: b });
+    c.invoices.push({ document_id: d.id, number: d.number, date: d.date, due_date: d.due_date || null, job_no: d.job_number || null, total: d.total, balance: bal, age_days: dayDiff(rg.as_of, d.date), days_overdue: past, bucket: b });
   }
   const outstanding = r2(Object.values(ar.totals).reduce((s, x) => s + x, 0));
   // v40.29.0: overdue uses the same rule as the Invoices tab (sent/final/partial, balance > 0, due date before the as-of day).
@@ -124,7 +125,7 @@ export async function csv(env, actor, a = {}) {
   const sales = k => [[k === 'by_month' ? 'Month' : k === 'by_tech' ? 'Tech' : 'Job type', 'Invoices', 'Sales before tax', 'Tax', 'Total'], ...r.sales[k].map(o => [o.key, o.invoices, o.sales, o.tax, o.total])];
   const rows = {
     aging: [['Customer', 'Current', '1-30', '31-60', '61-90', '90+', 'Total'], ...r.aging.customers.map(c => [c.customer, ...BUCKETS.map(b => c[b]), c.total]), ['TOTAL', ...BUCKETS.map(b => r.aging.buckets[b]), r.totals.outstanding]],
-    aging_invoices: [['Customer', 'Invoice', 'Invoice date', 'Age (days)', 'Bucket', 'Total', 'Balance'], ...r.aging.customers.flatMap(c => c.invoices.map(i => [c.customer, i.number, i.date, i.age_days, i.bucket, i.total, i.balance]))],
+    aging_invoices: [['Customer', 'Invoice', 'Invoice date', 'Due date', 'Days overdue', 'Bucket', 'Total', 'Balance'], ...r.aging.customers.flatMap(c => c.invoices.map(i => [c.customer, i.number, i.date, i.due_date, i.days_overdue, i.bucket, i.total, i.balance]))],
     by_tech: sales('by_tech'), by_job_type: sales('by_job_type'), by_month: sales('by_month'),
     payments: [['Method', 'Payments', 'Amount', 'Card fees included'], ...r.payments.by_method.map(m => [m.method, m.payments, m.amount, m.card_fees])],
     sales_tax: [['Month', 'Invoices', 'Taxable sales', 'Tax billed', 'Tax collected (paid share)'], ...r.sales_tax.by_month.map(m => [m.month, m.invoices, m.taxable_sales, m.tax_billed, m.tax_collected])],

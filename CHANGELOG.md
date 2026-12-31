@@ -1,5 +1,22 @@
 # Changelog
 
+## v40.35.1 - 2026-12-31
+
+- Enrolling a maintenance plan now saves the next visit date, so the plan appears in the office upcoming list and its alert.
+- Integration checks follow current behavior: team job reads, the service queue, work-date order, office-only customer records, and the read-only agent proposal preview. Agents still cannot present a proposal.
+- The backup manifest check reads the current app version.
+
+## v40.35.0 - 2026-12-31
+
+- Invoice list: filter by days past due (1–30, 31–60, 61–90, 90+) and sort most overdue first.
+- Money A/R aging uses each invoice’s due date. Aging buckets open the invoices in that bucket and show days overdue.
+- Invoice name and customer PO appear on the invoice PDF, print view, public invoice page, and customer email.
+- Jobs and invoices store a customer PO. A new invoice copies the PO from its job.
+- Installation jobs can record permit number, jurisdiction, status, and inspection date.
+- The customer invoice list shows date, amount, balance, and due date.
+- Customer Navigate prefers a service location or open job address over the billing address.
+- Removed unused sort and filter controls, the duplicate OCR binary, and unused JavaScript and CSS. Migration 0062 adds the PO and permit columns.
+
 ## v40.34.0 - 2026-12-31
 
 - Add migration 0061 without rewriting existing stock, invoices, payments, or customer records. Freeze historical invoice quantities and hold historical shortages for office review.

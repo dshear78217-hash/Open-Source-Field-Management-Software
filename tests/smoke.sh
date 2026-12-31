@@ -14,8 +14,14 @@ code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 echo "== basics, roles"
 check "me (dev admin)" "$(curl -s $A/me | j 'd["role"]')" admin
 check "openapi 3" "$(curl -s $A/openapi.json | j 'd["openapi"]')" 3.0.3
-check "tech sees own jobs only" "$(curl -s -H "$ALEX" "$A/jobs" | j 'len({x["tech_id"] for x in d})')" 1
-check "tech blocked from other job" "$(code -H "$ALEX" $A/jobs/2)" 403
+check "tech can read team jobs by default" "$(curl -s -H "$ALEX" "$A/jobs" | j 'len({x["tech_id"] for x in d if x["tech_id"]})>1')" True
+check "tech can open another tech's job when team read is on" "$(code -H "$ALEX" $A/jobs/2)" 200
+check "tech still cannot change another tech's job" "$(code -H "$H" -H "$ALEX" -d '{"confirm":true,"status":"en_route"}' $A/jobs/2/status)" 403
+CFG=$(curl -s $A/settings/access-fields)
+curl -s -X PUT -H "$H" -d "$(echo "$CFG" | python3 -c 'import sys,json; c=json.load(sys.stdin); c["team_job_read"]=False; print(json.dumps({"fields":c["fields"],"team_job_read":False,"show_unverified_secrets":c.get("show_unverified_secrets",False)}))')" $A/settings/access-fields >/dev/null
+check "tech sees own jobs only when team read is off" "$(curl -s -H "$ALEX" "$A/jobs" | j 'len({x["tech_id"] for x in d})')" 1
+check "tech blocked from other job when team read is off" "$(code -H "$ALEX" $A/jobs/2)" 403
+curl -s -X PUT -H "$H" -d "$(echo "$CFG" | python3 -c 'import sys,json; c=json.load(sys.stdin); print(json.dumps({"fields":c["fields"],"team_job_read":True,"show_unverified_secrets":c.get("show_unverified_secrets",False)}))')" $A/settings/access-fields >/dev/null
 
 echo "== three statuses, actual times, one active job per tech"
 J2=$(curl -s $A/jobs/2)
@@ -43,15 +49,16 @@ post '{"job_status":"opened"}' $A/jobs/1/job-status >/dev/null
 
 echo "== work queue, scheduling converts the request, duplicates"
 Q=$(curl -s $A/work-queue)
-check "queue: 6 requests + 1 unassigned appt" "$(echo "$Q" | j 'str(d["counts"]["requests"])+"/"+str(d["counts"]["unassigned_appointments"])')" "6/1"
-check "queue labels present" "$(echo "$Q" | j '[i["label"] for i in d["items"]]')" "['SERVICE CALL', 'PROPOSAL', 'SERVICE CALL', 'PROPOSAL', 'SERVICE CALL', 'SYSTEM CHECKUP', 'SYSTEM CHECKUP']"
+check "queue: 5 requests + 1 unassigned appt" "$(echo "$Q" | j 'str(d["counts"]["requests"])+"/"+str(d["counts"]["unassigned_appointments"])')" "5/1"
+check "queue labels present" "$(echo "$Q" | j '[i["label"] for i in d["items"]]')" "['SYSTEM CHECKUP', 'SERVICE CALL', 'PROPOSAL', 'SERVICE CALL', 'PROPOSAL', 'SERVICE CALL']"
+check "unscheduled checkup waits in upcoming maintenance" "$(echo "$Q" | j '[i["id"] for i in d.get("upcoming") or []]')" "[27]"
 check "customer with an open job: soft warning (409) listing open jobs" "$(curl -s -H "$H" -d '{"customer_id":9,"summary":"again"}' $A/jobs | j 'd["error"]["data"]["open_jobs"][0]["job_no"]')" "J-10010"
 DC=$(curl -s -G --data-urlencode "name=Demo – Priya Raman" --data-urlencode "phone=(555) 555-0149" $A/customers/duplicate-check)
 check "duplicate check name+phone strong match" "$(echo "$DC" | j 'd["has_strong_match"]')" True
 check "create_customer duplicate refused" "$(code -H "$H" -d '{"name":"Demo – Priya Raman","phone":"555-555-0149","address":"900 W Pretend Ct"}' $A/customers)" 409
 S=$(post "{\"tech_id\":2,\"date\":\"$(date -d '+7 hours ago' +%F 2>/dev/null || date +%F)\",\"start\":\"16:30\",\"duration_min\":60}" $A/jobs/10/schedule)
 check "schedule converts same record" "$(echo "$S" | j 'str(d["id"])+"|"+str(d["converted_from_request"])+"|"+d["appointment_status"]')" "10|True|Scheduled"
-check "request left the queue (no duplicate)" "$(curl -s $A/work-queue | j 'd["counts"]["all"]')" 6
+check "request left the queue (no duplicate)" "$(curl -s $A/work-queue | j 'str(d["counts"]["all"])+"|"+str(any(i["id"]==10 for i in d["items"]))')" "5|False"
 check "job count for that customer still 1" "$(curl -s "$A/customers/9" | j 'len(d["jobs"])')" 1
 S=$(post "{\"tech_id\":2,\"date\":\"$(date +%F)\",\"start\":\"17:00\",\"start_now\":true}" $A/jobs/11/schedule)
 check "assign-on-the-spot: mid-job tech stays Idle" "$(echo "$S" | j 'str(d["en_route"]["started"])+"|"+d["status"]')" "False|idle"

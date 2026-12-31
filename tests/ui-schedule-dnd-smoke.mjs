@@ -84,7 +84,7 @@ async function layoutRound(layout) {
   ok(await ev(`!!document.querySelector('${H_ ? '.hgrid' : '.daygrid'}') && !document.querySelector('${H_ ? '.daygrid' : '.hgrid'}')`), `${layout}: the right grid is showing`);
   ok(await ev(`(()=>{const heads=[...document.querySelectorAll('.daygrid-tech b')].map(e=>e.textContent.trim()); const lanes=[...document.querySelectorAll('[data-lane][data-tname]')].map(e=>e.dataset.tname); return heads.includes('Due Today') && lanes.includes('Due Today') && !heads.includes('Office Follow-up');})()`), `${layout}: Due Today is the no-tech lane (not Office Follow-up)`);
 
-  ok(await ev(`document.querySelector('[data-layout="${layout}"]').classList.contains('on') && document.querySelector('[data-layout="${layout}"]').getAttribute('aria-pressed')==='true'`), `${layout}: toggle shows it selected`);
+  ok(await ev(`!document.querySelector('[data-layout]')`), `${layout}: layout toggle is gone`);
   // queue panel
   const q = await ev(`(()=>{const a=document.querySelector('#sched-queue'); const r=a.getBoundingClientRect(); const cs=getComputedStyle(a); return {cards:a.querySelectorAll('.sq-card').length, vis:cs.visibility!=='hidden' && r.width>0 && r.left<window.innerWidth, fab:!!document.querySelector('#sq-fab') && getComputedStyle(document.querySelector('#sq-fab')).display!=='none', kinds:[...a.querySelectorAll('.sq-card')].map(c=>c.dataset.kind).join(',')};})()`);
   console.log('  queue', JSON.stringify(q));
@@ -142,15 +142,8 @@ async function layoutRound(layout) {
   await ev(`fetch('/api/v1/jobs/${S.B}',{method:'PATCH',headers:${H},body:JSON.stringify({scheduled_start:null,confirm_unschedule:true})}).then(r=>r.status)`);
 }
 
-for (const layout of ['vertical', 'horizontal']) await layoutRound(layout);
-
-// ---- persistence: the choice is remembered per user and survives a reload
-await ev(`document.querySelector('[data-layout="horizontal"]').click()`); await sleep(1500);
-ok(await ev(`Object.keys(localStorage).some(k=>/^cp\\.schedLayout\\.\\d+$/.test(k) && localStorage[k]==='horizontal')`), 'layout choice is saved in localStorage under the user id');
-await ev(`location.reload()`); await sleep(2500);
-ok(await ev(`!!document.querySelector('.hgrid')`), 'horizontal layout is remembered after reload');
-await ev(`document.querySelector('[data-layout="vertical"]').click()`); await sleep(1500);
-ok(await ev(`!!document.querySelector('.daygrid') && !document.querySelector('.hgrid')`), 'toggle back to vertical');
+await layoutRound('vertical');
+ok(await ev(`!!document.querySelector('.daygrid') && !document.querySelector('.hgrid') && !document.querySelector('[data-layout]')`), 'schedule stays on the vertical day grid');
 
 // ---- tap-to-schedule fallback (dialog), Escape closes it
 await ev(`location.hash='#/schedule?date=${DATE}'`); await sleep(1500);

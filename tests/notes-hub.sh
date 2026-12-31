@@ -37,7 +37,7 @@ check "timeline newest first with kinds" "$(curl -s $A/jobs/$JOB/timeline | j '(
 check "timeline 404" "$(code $A/jobs/999999/timeline)" 404
 check "all-notes 404" "$(code $A/customers/999999/all-notes)" 404
 # techs: no invoice notes / money events
-check "tech all-notes hides invoice notes" "$(curl -s -H "$JORDAN" "$A/customers/$CUST/all-notes" | j 'd["counts"]["invoice"]')" 0
+check "tech all-notes hides invoice notes" "$(code -H "$JORDAN" "$A/customers/$CUST/all-notes")" 403
 check "tech cannot read invoice notes" "$(code -H "$JORDAN" $A/documents/$DOC/notes)" 403
 TC=$(code -H "$JORDAN" $A/jobs/$JOB/timeline)
 check "tech timeline: 403 (not theirs) or no money events" "$([ "$TC" = 403 ] && echo ok || curl -s -H "$JORDAN" $A/jobs/$JOB/timeline | j '"ok" if not any(e["kind"] in ("document","payment") for e in d["items"]) else "bad"')" ok
