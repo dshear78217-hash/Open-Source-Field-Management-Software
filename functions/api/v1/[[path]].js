@@ -20,7 +20,7 @@ export async function onRequest({ request, env }) {
       throw Object.assign(new Error('Keys, webhooks, QuickBooks and settings need the office sign-in, even in the open demo.'), { status: 401, data: { sign_in: true, configured: signInConfigured(env) } });
     if (actor.readonly && m.route[4] !== 'read') throw Object.assign(new Error(readOnlyError(env).message.replace('make changes', 'open this page')), { status: 401, data: { sign_in: true, configured: signInConfigured(env) } });
     const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await request.json().catch(() => ({})) : {};
-    const ctx = { via: actor.type === 'agent' ? 'rest' : 'ui', ip: request.headers.get('cf-connecting-ip') || null, user_agent: request.headers.get('user-agent') || null };
+    const ctx = { via: actor.type === 'agent' ? 'rest' : 'ui', ip: request.headers.get('cf-connecting-ip') || null, user_agent: request.headers.get('user-agent') || null, idempotency_key: request.headers.get('Idempotency-Key') || null };
     const run = () => m.route[2](env, actor, m.params, body, ctx, url.searchParams);
     const result = request.method === 'GET' ? await run() : await idempotent(env, actor, request.headers.get('Idempotency-Key'), run, JSON.stringify({method:request.method,path,body}));
     if (result?.__replayed) return json(result.body, result.status, { 'idempotent-replayed': 'true' });

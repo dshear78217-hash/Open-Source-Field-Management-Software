@@ -1,8 +1,9 @@
-import { recovery } from './recovery.js?v=40.36.0';
+import { recovery, purgeExpiredDrafts } from './recovery.js?v=40.37.0';
+import { customerNavigateChoice } from './navigate.js?v=40.37.0';
 let drafts;
-import { operationsUI } from './operations-ui.js?v=40.36.0';
+import { operationsUI } from './operations-ui.js?v=40.37.0';
 import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.36.0';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.37.0';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -356,6 +357,7 @@ async function boot() {
     if (!setApp(`<div class="card"><h2>Sign-in problem</h2><p>${esc(e.message)}</p></div>`, _rt)) return;
     throw e;
   });
+  purgeExpiredDrafts(BASE);
   if (!ME) {
     document.body.classList.add('ready', 'signed-out');
     if ($('#nav')) $('#nav').innerHTML = '';
@@ -376,6 +378,7 @@ async function boot() {
     phoneMq.addEventListener('change', () => { syncPhoneClass(); route(); });
   }
   let who = `${esc(ME.name)} · ${ME.role}`;
+  who += ' <button type="button" class="btn ghost sm" id="cleardrafts">Clear drafts</button>';
   if (ME.auth === 'session') who += ' <button type="button" class="btn ghost sm" id="signout">Sign out</button>';
   if (ME.dev) {
     const techs = [['office@example.com', 'Demo Office (admin)'], ['alex.tech@example.com', 'Alex (tech)'], ['sam.tech@example.com', 'Sam (tech)'], ['jordan.tech@example.com', 'Jordan (tech)']];
@@ -383,6 +386,8 @@ async function boot() {
   }
   $('#who').innerHTML = who;
   $('#signout')?.addEventListener('click', signOut);
+  $('#cleardrafts')?.addEventListener('click', () => { if (!confirm('Clear drafts stored for you on this device?')) return; drafts.clear(); customerDraft = null; toast('Drafts cleared'); });
+  if (drafts) drafts.onClear = () => { customerDraft = null; };
   roBanner();
   $('#devas')?.addEventListener('change', e => { localStorage.devUser = e.target.value; location.hash = e.target.value.includes('tech') ? '#/tech' : '#/'; location.reload(); });
   const techOk = h => /#\/(tech|jobs|chat|customers|documents|schedule|queue|signin|inventory)(\/|$|\?)/.test(h) || /^(#\/?(\?.*)?)?$/.test(h || '#/');
@@ -429,7 +434,7 @@ function buildTabbar() {
 async function clearCaches() { try { for (const k of await caches.keys()) await caches.delete(k); } catch {} }
 async function signOut() {
   if (!confirm('Sign out and clear your local drafts on this device?')) return;
-  drafts.clear();
+  drafts?.clear();
   customerDraft = null;
  sessionStorage.removeItem("showDispatchCodes"); await fetch(BASE + '/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); await clearCaches(); const root = BASE || '/'; location.href = root.endsWith('/') ? root : root + '/'; }
 function roBanner() {
@@ -798,7 +803,7 @@ async function flushQueue(){
 window.addEventListener('online',flushQueue);
 window.addEventListener('focus',flushQueue);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.36.0').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.37.0').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -1463,8 +1468,6 @@ function hourLane() {
 
 // ---------------- Schedule: layout toggle, queue panel, drag and drop ----------------
 const PXH = 2; // horizontal layout: pixels per minute (an hour is 120px wide)
-const schedLayoutKey = () => `cp.schedLayout.${(typeof ME !== 'undefined' && ME && ME.id) || 0}`;
-const schedLayout = () => localStorage[schedLayoutKey()] === 'horizontal' ? 'horizontal' : 'vertical';
 const clk = m => { m = Math.round(m); const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h % 12 || 12}:${String(mm).padStart(2, '0')}${h < 12 ? 'a' : 'p'}`; };
 const canPlace = () => !!ME && ME.role !== 'tech' && !(ME.read_only && !ME.dev);
 let SQ_UPCOMING_OPEN = false;
@@ -2489,7 +2492,8 @@ function settingsPage() {
   <p id="no-settings" role="status" hidden>No matching settings</p>
   <div class="card"><h2>Draft recovery</h2>
   <label><input type="checkbox" id="trust-drafts" ${drafts.trusted() ? 'checked' : ''}> Keep new drafts when this browser closes</label>
-  <p>Use only on a private device. Drafts may contain customer information. Reopen the same form within 24 hours. Signing out clears drafts.</p></div>
+  <p>Use only on a private device. Drafts may contain customer information. Reopen the same form within 24 hours. Signing out or Clear drafts removes them in every open tab.</p>
+  <button type="button" class="btn ghost sm" id="clear-drafts-settings">Clear drafts on this device</button></div>
   <div class="card"><h2>Schedule privacy</h2>
   <label><input type="checkbox" id="show-codes" ${sessionStorage.showDispatchCodes === 'yes' ? 'checked' : ''}> Show access codes on schedule cards in this tab</label></div>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>Sanitized data export</h2><p class="small muted">CSV and JSON records for review. Credentials and some linked records are omitted; this is not a complete recovery backup. Protect customer information.</p><button class="btn blue" id="dl-backup">Download export</button></div>` : ''}${ME?.role==='admin'?'<div class="card"><h2>Job access & permissions</h2><p class="small muted">Configure fields, note labels and team-wide job visibility.</p><button class="btn" id="access-settings">Customize access</button></div>':''}<div class="card layout-card"><h2>Display layout <span class="layout-pill">${activeLayout() === 'new' ? 'New' : 'Classic'}</span></h2><p class="small muted">Switch between the redesigned layout (New) and the classic v40.31.0 layout (Classic). All fixes and Access &amp; contacts work in both.</p>${ME?.role === 'admin' ? `<div class="row" style="margin-bottom:8px"><label>Company default <select id="ui-layout-company"><option value="new" ${companyLayout() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${companyLayout() === 'classic' ? 'selected' : ''}>Classic</option></select></label><button class="btn sm" id="ui-layout-save">Save default</button></div>` : ''}<div class="row"><label>This device <select id="ui-layout-device"><option value="" ${!userLayoutPref() ? 'selected' : ''}>Company default (${companyLayout() === 'new' ? 'New' : 'Classic'})</option><option value="new" ${userLayoutPref() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${userLayoutPref() === 'classic' ? 'selected' : ''}>Classic</option></select></label></div></div><div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
   const settings = [...document.querySelectorAll('#app > .card, #app .setcard')];
@@ -2501,6 +2505,10 @@ function settingsPage() {
     try { drafts.clear(); customerDraft = null; drafts.trust(el.checked); }
     catch { el.checked = false; toast('Storage unavailable'); }
   };
+  $('#clear-drafts-settings')?.addEventListener('click', () => {
+    if (!confirm('Clear drafts stored for you on this device?')) return;
+    drafts.clear(); customerDraft = null; toast('Drafts cleared');
+  });
   $('#show-codes').onchange = e => sessionStorage.showDispatchCodes = e.target.checked ? 'yes' : 'no';
   $('#find-setting').oninput = e => {
     const query = e.target.value.trim().toLowerCase();
@@ -2841,7 +2849,7 @@ async function jobDetail(id, screen) {
   $('#jst')?.addEventListener('change', async e => { await post(`/jobs/${id}/job-status`, { job_status: e.target.value }); toast('Saved'); });
   $('#cf')?.addEventListener('change', async e => { await patch(`/jobs/${id}`, { confirmed: e.target.checked ? 1 : 0 }); toast('Saved'); });
   $('#job-po-save')?.addEventListener('click', async () => { try { await patch(`/jobs/${id}`, { customer_po: $('#job-po').value }); toast('PO saved'); redo(); } catch (er) { toast(er.message); } });
-  $('#job-permit')?.addEventListener('submit', async e => { e.preventDefault(); const b = formData(e.target); try { await patch(`/jobs/${id}`, { permit_number: b.permit_number, permit_jurisdiction: b.permit_jurisdiction, permit_status: b.permit_status, inspection_date: b.inspection_date || null }); toast('Permit saved'); redo(); } catch (er) { toast(er.message); } });
+  $('#job-permit')?.addEventListener('submit', async e => { e.preventDefault(); const f = e.target; try { await patch(`/jobs/${id}`, { permit_number: f.permit_number.value, permit_jurisdiction: f.permit_jurisdiction.value, permit_status: f.permit_status.value, inspection_date: f.inspection_date.value || null }); toast('Permit saved'); redo(); } catch (er) { toast(er.message); } });
   wireJobTypeSwitch(j, redo);
   $('#unsch')?.addEventListener('click', async () => { if (confirm('Put this job back in the Service Queue (unscheduled)?')) { try { await patch(`/jobs/${id}`, { scheduled_start: null, confirm_unschedule: true }); redo(); } catch (er) { toast(er.message); } } });
   $('#cform')?.addEventListener('submit', async e => { e.preventDefault(); await post(`/jobs/${id}/contacts`, formData(e.target)); redo(); });
@@ -3210,7 +3218,7 @@ async function docView(id) {
           <span class="pbm-rt"><span class="pb-hit-price">${unitLbl(p)}</span>${on ? stepper(k, on.qty) : ''}</span></div>`;
       }).join('');
     };
-    const storePicks = () => picks.write(sel.size ? [...sel] : null);
+    const storePicks = () => picks.write(sel.size ? [...sel].map(([k, it]) => [k, { key: it.key, qty: it.qty, pb: it.pb ? { id: it.pb.id, name: it.pb.name, sku: it.pb.sku, kind: it.pb.kind, unit: it.pb.unit, taxable: it.pb.taxable, regular_price: it.pb.regular_price } : undefined, custom: it.custom ? { description: it.custom.description, unit_price: it.custom.unit_price } : undefined }]) : null);
     const paintTray = () => {
       storePicks();
       const n = sel.size;
@@ -3237,7 +3245,7 @@ async function docView(id) {
     const toggleHit = id => {
       const p = hits.find(x => +x.id === +id); if (!p) return;
       const k = pbKey(p);
-      if (sel.has(k)) sel.delete(k); else sel.set(k, { key: k, qty: 1, pb: p });
+      if (sel.has(k)) sel.delete(k); else sel.set(k, { key: k, qty: 1, pb: { id: p.id, name: p.name, sku: p.sku, kind: p.kind, unit: p.unit, taxable: p.taxable, regular_price: p.regular_price } });
       paintAll();
     };
     // taps on results (toggle) and steppers
@@ -3415,7 +3423,12 @@ async function docView(id) {
     const b = formData(form);
     form.inert = true;
     try {
-      await post(`/documents/${id}/payments`, { ...b, amount: +b.amount });
+      const payKeyName = 'fsm-paykey:' + id;
+      let payKey = '';
+      try { payKey = localStorage.getItem(payKeyName) || sessionStorage.getItem(payKeyName) || ''; } catch {}
+      if (!payKey) { payKey = crypto.randomUUID(); try { localStorage.setItem(payKeyName, payKey); sessionStorage.setItem(payKeyName, payKey); } catch {} }
+      await api(`/documents/${id}/payments`, { method: 'POST', headers: { 'Idempotency-Key': payKey }, body: { ...b, amount: +b.amount, idempotency_key: payKey } });
+      try { localStorage.removeItem(payKeyName); sessionStorage.removeItem(payKeyName); } catch {}
       toast('Payment recorded');
       if (form.isConnected) route();
     } catch (error) {
@@ -3696,7 +3709,7 @@ async function paymentsPage() {
   ], date: { label: 'Payment date' } });
   const actLc = listControl({ key: 'payment-activity', route, paged: true, pageParam: 'apage', limitParam: 'alimit', options: [
     ['newest', 'Newest']
-  ], date: { label: 'Activity date' } });
+  ], hideSort: true, date: { label: 'Activity date' } });
   const payQ = (qs().get('pq') || '').trim();
   const payParams = payLc.params();
   if (payQ) payParams.set('q', payQ);
@@ -3975,7 +3988,7 @@ async function customers() {
   // On phones the A-Z bar scrolls sideways; keep the chosen letter in view.
   const azOn = document.querySelector('.cust-az a.on'); if (azOn && letter) azOn.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
-// Only retain contact and location details in this page's memory.
+// Customer drafts are stored by the recovery helper and restored on return.
 let customerDraft;
 window.addEventListener('beforeunload', e => {
   if (customerDraft) { e.preventDefault(); e.returnValue = true; }
@@ -4025,7 +4038,7 @@ async function newCustomer() {
     draft.values = { ...draft.values, ...Object.fromEntries(new FormData(form)) };
     draft.same = $('#cf-same').checked;
     customerDraft = draft;
-    record.write({values:draft.values,same:draft.same});
+    record.write({values:draft.values,same:draft.same,createKey:draft.createKey});
     info.hidden = false;
   }
   function updateState() {
@@ -4068,10 +4081,11 @@ async function newCustomer() {
     updateState();
     form.inert = true;
     const fromRequest = qs().get('return') === 'request';
-    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || 'AZ', zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m };
+    if (!draft.createKey) { draft.createKey = crypto.randomUUID(); record.write({values:draft.values,same:draft.same,createKey:draft.createKey}); }
+    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || 'AZ', zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m, idempotency_key: draft.createKey };
     try {
       if (!useSame) body.service_location = { address: b.svc_address, unit: b.svc_unit, city: b.svc_city, state: b.svc_state || 'AZ', zip: b.svc_zip, label: b.svc_label };
-      const c = await createCustomerGuarded(body);
+      const c = await createCustomerGuarded(body, draft.createKey);
       record.remove();
       customerDraft = null;
       if (c.geocode_warning) toast(c.geocode_warning);
@@ -4090,19 +4104,6 @@ async function newCustomer() {
   };
 }
 const TL_ICON = { job: '🔧', call: '📞', note: '📝', invoice: '🧾', payment: '💵', flag: '🚩', message: '💬', photo: '📷' };
-function customerNavigateChoice(c) {
-  const locs = c.locations || [];
-  const line = row => [row.address, row.unit, row.city, row.state, row.zip].filter(Boolean).join(', ');
-  const maps = dest => dest ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}` : '';
-  const service = locs.find(l => (l.role === 'service' || Number(l.is_main) !== 1) && String(l.address || '').trim());
-  const open = (c.open_requests || []).find(j => j.location_id && locs.find(l => +l.id === +j.location_id && l.address));
-  const jobLoc = open ? locs.find(l => +l.id === +open.location_id) : null;
-  const main = locs.find(l => l.role === 'main' || Number(l.is_main) === 1) || locs[0] || null;
-  const pick = service || jobLoc || (main && String(main.address || '').trim() ? main : null);
-  if (pick) return { maps: maps(line(pick) || (pick.lat != null ? pick.lat + ',' + pick.lng : '')) };
-  const bill = [c.billing_address, c.billing_unit, c.billing_city, c.billing_state, c.billing_zip].filter(Boolean).join(', ');
-  return { maps: maps(bill) };
-}
 async function customerDetail(id) {
   const _rt = ROUTE_GEN;
   const tab = qs().get('tab') || 'overview';
@@ -5253,8 +5254,9 @@ function pbMarkupDraw(host, list, rounds) {
 function readBands(card, x) { x.bands = [...card.querySelectorAll('tr[data-b]')].map(tr => { const g = f => tr.querySelector(`[data-f=${f}]`).value; return { from: +g('from'), to: g('to') === '' ? null : +g('to'), markup_pct: +g('markup_pct'), min_sell: g('min_sell') === '' ? null : +g('min_sell') }; }); }
 
 // ---- Customer create: duplicate warning (same phone / email / name + address)
-async function createCustomerGuarded(body) {
-  try { return await post('/customers', body); }
+async function createCustomerGuarded(body, key) {
+  const send = b => api('/customers', { method: 'POST', headers: key ? { 'Idempotency-Key': key } : {}, body: b });
+  try { return await send(body); }
   catch (er) {
     const dups = er.data?.duplicates; if (er.status !== 409 || !dups?.length) throw er;
     return new Promise((res, rej) => {
@@ -5263,7 +5265,7 @@ async function createCustomerGuarded(body) {
         if (!creating) rej(Object.assign(new Error('Cancelled'), { handled: true }));
       });
       d.querySelectorAll('a.btn').forEach(a => a.addEventListener('click', () => { d.close(); rej(Object.assign(new Error('Using the existing customer'), { handled: true })); }));
-      d.querySelector('#cnew').onclick = async () => { creating = true; d.close(); try { res(await post('/customers', { ...body, force_duplicate: true })); } catch (e2) { rej(e2); } };
+      d.querySelector('#cnew').onclick = async () => { creating = true; d.close(); try { res(await send({ ...body, force_duplicate: true })); } catch (e2) { rej(e2); } };
       d.querySelector('#ccan').onclick = () => { d.close(); rej(Object.assign(new Error('Cancelled'), { handled: true })); };
     });
   }
@@ -5602,7 +5604,7 @@ async function customerNotesScreen(cid) {
   if (!setApp(`<div class="scr-top"><a class="btn ghost sm" href="#/customers/${cid}">← Back to ${esc(c.name)}</a></div><div class="scr-head">${tag('allnotes')}<h1>All notes</h1></div>
     <div class="keyline"><span class="kl-cust"><a href="#/customers/${cid}">${esc(c.name)}</a></span><span class="small muted">Each note shows its type and where it lives. Job and invoice notes are edited in their own place.</span></div>
     <div class="row chips-wrap" style="margin:10px 0">${chips.map(([k, t, n, tk]) => `<a class="qchip ${kind === k ? 'on' : ''}" href="#/customers/${cid}/all-notes${k ? '?kind=' + k : ''}">${tag(tk, t)} <b>${n}</b></a>`).join('')}</div>
-    ${!kind || kind === 'customer' ? `<div class="card notecard"><div class="nc-head">${tag('custnote')}<h2>Add a customer note</h2></div><p class="small muted">Customer notes show on the profile and on every job for this customer.</p><form id="ncust" class="notef"><input name="body" placeholder="Gate code, call ahead, preferences…" required><button class="btn red">Add customer note</button></form></div>` : ''}
+    ${!kind || kind === 'customer' ? `<div class="card notecard"><div class="nc-head">${tag('custnote')}<h2>Add a customer note</h2></div><p class="small muted">Customer notes show on the profile and on every job for this customer.</p><form id="ncust" class="notef"><input name="body" placeholder="Call ahead, preferences, access notes live on the location…" required><button class="btn red">Add customer note</button></form></div>` : ''}
     <div class="card"><div class="nlist">${r.items.map(n => `<div class="nitem k-${n.kind}"><div class="ni-top">${noteTag(n)}<span class="ni-src">${n.kind === 'customer' ? `<a href="#/customers/${cid}?open=cnotes">Customer record</a>` : n.kind === 'invoice' ? (n.source.document_id ? `<a href="#/documents/${n.source.document_id}">${esc(n.source.label)}</a>` : esc(n.source.label)) : `<a class="jn" href="#/jobs/${n.source.job_id}/notes">${esc(n.source.job_no)}</a>`}</span>${n.flagged ? '<span>🚩</span>' : ''}${noteActions(n)}</div>
       ${xp(n.body)}<div class="small muted">${n.from_document && n.invoice_date ? 'Invoice date ' + new Date(n.invoice_date + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' }) : fmtAt(n.at) + ' · ' + esc(whoIs(n.author))}${noteEdited(n)}${n.location ? ' · ' + esc(n.location) : ''}${n.kind === 'job' ? ` · <a href="#/jobs/${n.source.job_id}/notes">Open job notes</a>` : ''}${n.kind === 'invoice' && n.source.document_id ? ` · <a href="#/documents/${n.source.document_id}">Open invoice</a>` : ''}</div></div>`).join('') || '<p class="muted">No notes match.</p>'}</div></div>`, _rt)) return;
     bindDraftNote($('#ncust'), `/customers/${cid}/notes`);

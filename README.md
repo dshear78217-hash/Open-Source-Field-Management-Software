@@ -1,6 +1,6 @@
-# FSM v40.36.0 (unbranded)
+# FSM v40.37.0 (unbranded)
 
-See RELEASE-40.36.0.md for upgrade instructions, draft privacy and verification.
+See RELEASE-40.37.0.md for upgrade instructions, draft privacy and verification.
 
 <sub>[All releases](https://github.com/dshear78217-hash/Open-Source-Field-Management-Software/releases)</sub>
 

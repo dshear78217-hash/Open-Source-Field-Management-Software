@@ -8,7 +8,7 @@ import * as M from '../functions/lib/money.js';
 import * as LS from '../functions/lib/list-sort.js';
 import { invoicePdfText } from '../functions/lib/invoice-pdf.js';
 import { renderInvoiceEmailHtml, renderPublicInvoiceHtml } from '../functions/lib/invoice-email.js';
-import { customerNavigateTarget } from '../functions/lib/service-address.js';
+import { customerNavigateChoice } from '../public/navigate.js';
 
 const db = new DatabaseSync(':memory:');
 for (const f of readdirSync(new URL('../migrations/', import.meta.url)).filter(f => f.endsWith('.sql')).sort()) {
@@ -135,7 +135,7 @@ async function billedInvoice({ customer_id, job_id, due_date, issue_date, amount
 
 // --- Navigate prefers a service location over the billing address ---
 {
-  const target = customerNavigateTarget({
+  const target = customerNavigateChoice({
     billing_address: '1 Billing Rd', billing_city: 'Tucson', billing_state: 'AZ', billing_zip: '85701',
     locations: [
       { id: 1, role: 'main', is_main: 1, address: '1 Billing Rd', city: 'Tucson', state: 'AZ', zip: '85701' },
@@ -145,7 +145,7 @@ async function billedInvoice({ customer_id, job_id, due_date, issue_date, amount
   });
   assert.match(target.maps, /88(%20|\+)Service(%20|\+)Way/);
   assert.doesNotMatch(target.maps, /Billing/);
-  const fallback = customerNavigateTarget({
+  const fallback = customerNavigateChoice({
     billing_address: '1 Billing Rd', billing_city: 'Tucson',
     locations: [{ id: 1, role: 'main', is_main: 1, address: '1 Billing Rd', city: 'Tucson' }],
     open_requests: []

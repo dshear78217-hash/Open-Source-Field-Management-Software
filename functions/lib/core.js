@@ -302,6 +302,13 @@ export async function createCustomer(env, actor, a, ctx) {
   a = { ...a, name: reqStr(a.name, 'name'), phone: optStr(a.phone, 'phone'), email: optStr(a.email, 'email'), notes: optStr(a.notes, 'notes') };
   if (a.address != null && a.address !== '') a.address = reqStr(a.address, 'address');
   if (a.city != null && a.city !== '') a.city = reqStr(a.city, 'city');
+  const createKey = String(a.idempotency_key || ctx?.idempotency_key || '').trim().slice(0, 200);
+  if (createKey) {
+    try {
+      const hit = await one(env, 'SELECT customer_id FROM customer_create_keys WHERE idempotency_key=?', createKey);
+      if (hit?.customer_id) return { ...(await getCustomer(env, actor, { id: hit.customer_id })), idempotent_replay: true };
+    } catch (e) { if (!String(e?.message || e).includes('no such table')) throw e; }
+  }
   const dup = await findDuplicates(env, actor, a);
   if (dup.has_strong_match && !(actor.type === 'user' && a.force_duplicate)) {
     const d = dup.duplicates.find(x => x.strong);
@@ -330,13 +337,32 @@ export async function createCustomer(env, actor, a, ctx) {
       Array.isArray(a.tags) ? a.tags.join(',') : a.tags].map(v => v ?? null));
   // D1 batches are transactional. An automatically allocated INTEGER PRIMARY KEY
   // is the highest customer id throughout this batch, including after location inserts.
-  const results = await env.DB.batch([insert, ...locations.map(l => locationInsert(env, l, true))]);
-  const r = results[0].results[0];
-  for (const [i,l] of locations.entries()) {
-    await auditLocation(env, actor, ctx, l, r.id, results[i+1].results[0].id);
+  const stamp = actorStamp(actor, ctx);
+  const auditInsert = (action, entity, entityIdSql, detail) => env.DB.prepare(
+    `INSERT INTO audit_log (actor_type,actor_name,agent_id,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?,${entityIdSql},?)`
+  ).bind(stamp.actor_type, stamp.actor_name, stamp.agent_id ?? actor?.agent_id ?? null, stamp.via, action, entity, detail ? JSON.stringify(detail).slice(0, 8000) : null);
+  const stmts = [insert, ...locations.map(l => locationInsert(env, l, true))];
+  stmts.push(auditInsert('customer.create', 'customer', '(SELECT MAX(id) FROM customers)', { name: a.name }));
+  if (createKey) {
+    stmts.push(env.DB.prepare('INSERT INTO customer_create_keys (idempotency_key, customer_id) VALUES (?, (SELECT MAX(id) FROM customers))').bind(createKey));
+  }
+  let results;
+  try { results = await env.DB.batch(stmts); }
+  catch (e) {
+    if (createKey && /unique|constraint/i.test(String(e?.message || e))) {
+      const hit = await one(env, 'SELECT customer_id FROM customer_create_keys WHERE idempotency_key=?', createKey);
+      if (hit?.customer_id) return { ...(await getCustomer(env, actor, { id: hit.customer_id })), idempotent_replay: true };
+    }
+    throw e;
+  }
+  const created = results[0];
+  const r = created.results?.[0] || { id: created.meta?.last_row_id };
+  if (!r?.id) throw err('Customer was not created', 500);
+  for (const [i, l] of locations.entries()) {
+    const locId = results[i + 1]?.results?.[0]?.id || results[i + 1]?.meta?.last_row_id;
+    if (locId) await auditLocation(env, actor, ctx, l, r.id, locId);
   }
   const geo = { geocode_warning: locations.find(l => l.warn)?.warn };
-  await audit(env, actor, ctx, 'customer.create', 'customer', r.id, { name: a.name });
   return { ...(await getCustomer(env, actor, { id: r.id })), ...(geo?.geocode_warning ? { geocode_warning: geo.geocode_warning } : {}) };
 }
 async function customerDocuments(env, customerId) {
@@ -1441,13 +1467,16 @@ export async function createDocument(env, actor, a, ctx) {
     if (!(await one(env, 'SELECT 1 x FROM job_visits WHERE id=? AND job_id=?', visitId, a.job_id))) throw err('visit_id is not a visit on this job', 404);
   }
   const dates = checkDocDates(a, { issue_date: azToday() });
-  const r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date) VALUES (?,'pending',?,?,?,?,?,?,?,?,?) RETURNING id")
-    .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
   const jobPo = a.job_id ? (await optionalColumn(env, 'SELECT customer_po FROM jobs WHERE id=?', a.job_id))?.customer_po : null;
   const po = clipOffice(a.customer_po !== undefined ? a.customer_po : jobPo, 80);
-  if (po) {
-    try { await env.DB.prepare('UPDATE documents SET customer_po=? WHERE id=?').bind(po, r.id).run(); }
-    catch (e) { if (!String(e?.message || e).includes('no such column')) throw e; }
+  let r;
+  try {
+    r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date,customer_po) VALUES (?,'pending',?,?,?,?,?,?,?,?,?,?) RETURNING id")
+      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date, po).first();
+  } catch (e) {
+    if (!/no such column|no column named/i.test(String(e?.message || e))) throw e;
+    r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date) VALUES (?,'pending',?,?,?,?,?,?,?,?,?) RETURNING id")
+      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
   }
   const custEx = (await one(env, 'SELECT tax_exempt FROM customers WHERE id=?', customer))?.tax_exempt;
   const exempt = a.tax_exempt != null && actor.type === 'user' && actor.role === 'admin' ? (a.tax_exempt ? 1 : 0) : (custEx ? 1 : 0);
@@ -1746,12 +1775,65 @@ export async function recordPayment(env, actor, a, ctx) {
   if (!PAYMENT_METHODS.includes(method)) throw err(`method must be one of ${PAYMENT_METHODS.join(', ')}`);
   const paidAt = a.paid_at || azDate();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) throw err('paid_at must be YYYY-MM-DD');
-  const pay = await env.DB.prepare('INSERT INTO payments (document_id,customer_id,amount,method,reference,paid_at,recorded_by,provider) VALUES (?,?,?,?,?,?,?,?) RETURNING id')
-    .bind(a.id, d.customer_id, Math.round(amt * 100) / 100, method, a.reference ?? null, paidAt, actorLabel(actor), 'manual').first();
-  const after = await getDocument(env, actor, { id: a.id });
-  const st = statusAfterPayment(after.totals.total, after.totals.paid) || d.status;
-  if (st !== d.status) await env.DB.prepare('UPDATE documents SET status=? WHERE id=?').bind(st, a.id).run();
-  await audit(env, actor, ctx, 'payment.record', 'document', a.id, { payment_id: pay.id, amount: amt, method, reference: a.reference ?? null, status_from: d.status, status_to: st, balance_after: after.totals.balance });
+  const payKey = String(a.idempotency_key || ctx?.idempotency_key || '').trim().slice(0, 200) || null;
+  if (payKey) {
+    try {
+      const existing = await one(env, 'SELECT id, document_id FROM payments WHERE idempotency_key=?', payKey);
+      if (existing) {
+        if (+existing.document_id !== +a.id) throw err('This payment key was already used on another invoice', 409);
+        return getDocument(env, actor, { id: a.id });
+      }
+    } catch (e) { if (e.status) throw e; if (!/no such column/i.test(String(e?.message || e))) throw e; }
+  }
+  const centsAmt = Math.round(amt * 100) / 100;
+  const total = Math.round(d.totals.total * 100) / 100;
+  const stamp = actorStamp(actor, ctx);
+  const insertSql = payKey
+    ? `INSERT INTO payments (document_id,customer_id,amount,method,reference,paid_at,recorded_by,provider,idempotency_key)
+       SELECT ?,?,?,?,?,?,?,?,?
+       WHERE round(? - coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=? AND coalesce(mode,'live')='live'),0), 2) >= round(?, 2)`
+    : `INSERT INTO payments (document_id,customer_id,amount,method,reference,paid_at,recorded_by,provider)
+       SELECT ?,?,?,?,?,?,?,?
+       WHERE round(? - coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=? AND coalesce(mode,'live')='live'),0), 2) >= round(?, 2)`;
+  const insertBinds = payKey
+    ? [a.id, d.customer_id, centsAmt, method, a.reference ?? null, paidAt, actorLabel(actor), 'manual', payKey, total, a.id, centsAmt]
+    : [a.id, d.customer_id, centsAmt, method, a.reference ?? null, paidAt, actorLabel(actor), 'manual', total, a.id, centsAmt];
+  const paidAfter = `coalesce((SELECT sum(amount - coalesce(refunded_amount,0)) FROM payments WHERE document_id=? AND coalesce(mode,'live')='live'),0)`;
+  const nextStatus = d.totals.total - (d.totals.paid + centsAmt) <= 0.004 ? 'paid' : 'partial';
+  try {
+    const batch = [
+      env.DB.prepare(insertSql).bind(...insertBinds),
+      env.DB.prepare(`UPDATE documents SET status=? WHERE id=? AND ${paidAfter} > 0`).bind(nextStatus, a.id, a.id),
+      env.DB.prepare('INSERT INTO audit_log (actor_type,actor_name,agent_id,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?,?,?)')
+        .bind(stamp.actor_type, stamp.actor_name, stamp.agent_id ?? actor?.agent_id ?? null, stamp.via, 'payment.record', 'document', a.id,
+          JSON.stringify({ amount: centsAmt, method, reference: a.reference ?? null, status_from: d.status, status_to: nextStatus, idempotency_key: payKey }).slice(0, 8000)),
+    ];
+    const results = await env.DB.batch(batch);
+    if (!results[0]?.meta?.changes) {
+      if (payKey) {
+        const existing = await one(env, 'SELECT id, document_id FROM payments WHERE idempotency_key=?', payKey);
+        if (existing && +existing.document_id === +a.id) return getDocument(env, actor, { id: a.id });
+      }
+      const fresh = await getDocument(env, actor, { id: a.id });
+      throw err(`Payment ${centsAmt.toFixed(2)} is more than the balance due ${fresh.totals.balance.toFixed(2)}`, 409);
+    }
+  } catch (e) {
+    if (e.status) throw e;
+    if (payKey && /unique|constraint/i.test(String(e?.message || e))) {
+      const existing = await one(env, 'SELECT id, document_id FROM payments WHERE idempotency_key=?', payKey);
+      if (existing && +existing.document_id === +a.id) return getDocument(env, actor, { id: a.id });
+    }
+    if (/no such column/i.test(String(e?.message || e))) {
+      const pay = await env.DB.prepare('INSERT INTO payments (document_id,customer_id,amount,method,reference,paid_at,recorded_by,provider) VALUES (?,?,?,?,?,?,?,?) RETURNING id')
+        .bind(a.id, d.customer_id, centsAmt, method, a.reference ?? null, paidAt, actorLabel(actor), 'manual').first();
+      const after = await getDocument(env, actor, { id: a.id });
+      const st = statusAfterPayment(after.totals.total, after.totals.paid) || d.status;
+      if (st !== d.status) await env.DB.prepare('UPDATE documents SET status=? WHERE id=?').bind(st, a.id).run();
+      await audit(env, actor, ctx, 'payment.record', 'document', a.id, { payment_id: pay.id, amount: amt, method, reference: a.reference ?? null, status_from: d.status, status_to: st, balance_after: after.totals.balance });
+      return getDocument(env, actor, { id: a.id });
+    }
+    throw e;
+  }
   return getDocument(env, actor, { id: a.id });
 }
 export async function markDocument(env, actor, a, ctx) {   // present / send / paid / void: office only

@@ -1,5 +1,17 @@
 # Changelog
 
+## v40.37.0
+
+- Record a manual payment once. Retries with the same key, including from another tab, return the first payment. The balance check, payment insert, invoice status, and audit row share one D1 batch.
+- Expire drafts after 24 hours in memory and in storage, including other employees' leftover drafts. Sign-out, Clear drafts, and a Draft-recovery preference change clear drafts in every open tab.
+- Keep access codes, gate codes, access notes, and internal costs out of saved drafts. Customer notes no longer prompt for a gate code.
+- Navigate to the open job's service address first, then another service location, then billing.
+- Clear permit number, jurisdiction, status, and inspection date and save them empty.
+- Historical Money reports keep days overdue as of the report date and apply refunds on the refund date.
+- Retrying customer creation with the same key returns the first customer. The customer row and its create audit share one D1 batch. A new invoice copies the job PO in the insert.
+- Remove the one-option Payment activity sort and unused schedule helpers and CSS.
+- Apply migration 0063. See RELEASE-40.37.0.md.
+
 ## v40.36.0
 
 - Save customers and locations together. Block incomplete address selection.

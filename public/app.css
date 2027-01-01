@@ -554,7 +554,6 @@ details.history-fold .timeline{margin:0;padding:8px 14px 12px 28px}
 .att-preview{flex:0 0 72px;width:72px;height:72px;border-radius:8px;overflow:hidden;background:#eee;display:block}
 .att-preview img{width:100%;height:100%;object-fit:cover}
 .att-form{margin-top:10px}
-.att-form .cam-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 .photo-cell{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .users-tbl .photo-cell .btn{min-height:44px}
 @media (max-width:900px){
@@ -1843,11 +1842,6 @@ button.kpi.cpk{font:inherit;text-align:left;cursor:pointer;border:1px solid var(
 @media(min-width:1680px){
  .daygrid{--col-w:clamp(170px, calc((100vw - 560px) / var(--col-count, 6)), 235px)}
 }
-.colw-ctl{display:inline-flex;align-items:center;gap:3px;background:#eef2f6;border:1px solid var(--line);border-radius:9px;padding:2px 4px;font-size:12px}
-.colw-ctl button{border:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;padding:3px 7px;border-radius:6px;cursor:pointer;min-height:28px}
-.colw-ctl button:hover{background:#fff}
-.colw-ctl .colw-lbl{font-size:11px;color:var(--muted);padding:0 3px;white-space:nowrap}
-@media(max-width:700px){.colw-ctl{display:none!important}}
 
 /* Layout switcher card in Settings */
 .layout-card .row{flex-wrap:wrap;gap:10px;align-items:center}
@@ -1988,8 +1982,6 @@ body.layout-new .sched-options{min-width:0}
  .ops-line{flex-wrap:wrap}
  .route-cards{grid-template-columns:minmax(0,1fr)}
 }
-.ops-truck-info{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;padding:10px 14px}
-.ops-truck-info span{font-size:13px;color:#52677a}
 
 /* v40.33.0 Inventory redesign (inv2) — global so Classic and New layouts both get it. */
 .inv-actions{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 10px}

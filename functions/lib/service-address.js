@@ -68,23 +68,3 @@ export function locationFromBilling(c) {
   return { address: b.address, unit: b.unit, city: b.city || 'Tucson', state: b.state || 'AZ', zip: b.zip, label: 'Main', is_main: 1 };
 }
 
-const mapsUrl = dest => dest ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}` : '';
-const lineOf = (row = {}) => [row.address, row.unit, row.city, row.state, row.zip].filter(Boolean).join(', ');
-
-/** Customer Navigate: prefer a service location or an open job's location, then the main/billing address. */
-export function customerNavigateTarget(c = {}) {
-  const locs = Array.isArray(c.locations) ? c.locations : [];
-  const byId = id => locs.find(l => +l.id === +id);
-  const service = locs.find(l => (l.role === 'service' || Number(l.is_main) !== 1) && String(l.address || '').trim());
-  const open = (c.open_requests || []).find(j => j.location_id && byId(j.location_id)?.address);
-  const jobLoc = open ? byId(open.location_id) : null;
-  const main = locs.find(l => l.role === 'main' || Number(l.is_main) === 1) || locs[0] || null;
-  const pick = service || jobLoc || (main && String(main.address || '').trim() ? main : null);
-  if (pick) {
-    const dest = lineOf(pick) || (pick.lat != null ? `${pick.lat},${pick.lng}` : '');
-    return { address: pick.address, city: pick.city, source: service && pick === service ? 'service' : jobLoc && pick === jobLoc ? 'job' : 'main', maps: mapsUrl(dest) };
-  }
-  const bill = billingFields(c);
-  if (bill.address) return { address: bill.address, city: bill.city, source: 'billing', maps: mapsUrl([bill.address, bill.unit, bill.city, bill.state, bill.zip].filter(Boolean).join(', ')) };
-  return { address: null, city: null, source: null, maps: '' };
-}

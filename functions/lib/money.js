@@ -38,7 +38,18 @@ export async function report(env, actor, a = {}) {
       ${SQL_SUB_C('d.id')} sub_c, ${SQL_TAXABLE_C('d.id')} taxable_c
     FROM documents d JOIN customers c ON c.id=d.customer_id LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN users u ON u.id=j.tech_id
     WHERE d.kind='invoice' AND d.status IN ('final','sent','partial','paid')`);
-  const pays = (await all(env, "SELECT p.*, p.amount - coalesce(p.refunded_amount,0) net_amount, d.number FROM payments p JOIN documents d ON d.id=p.document_id WHERE coalesce(p.mode,'live')='live'")).map(p => ({ ...p, amount: p.net_amount }));   // net of refunds; test-mode never counted
+  const pays = await all(env, "SELECT p.*, d.number FROM payments p JOIN documents d ON d.id=p.document_id WHERE coalesce(p.mode,'live')='live'");
+  let refunds = [];
+  try { refunds = await all(env, 'SELECT payment_id, amount, refunded_at FROM payment_refunds'); }
+  catch (e) { if (!/no such table/i.test(String(e?.message || e))) throw e; }
+  const refundsByPay = {};
+  for (const r of refunds) (refundsByPay[r.payment_id] ||= []).push(r);
+  const refundedAsOf = (p, asOf) => {
+    const rows = refundsByPay[p.id];
+    if (rows?.length) return rows.filter(r => String(r.refunded_at).slice(0, 10) <= asOf).reduce((s, r) => s + (+r.amount || 0), 0);
+    return asOf >= AZ(Date.now()) ? (+p.refunded_amount || 0) : 0;
+  };
+  const netAsOf = (p, asOf) => r2((+p.amount || 0) - refundedAsOf(p, asOf));
   const paidBy = {};
   const inv = new Map();
   for (const d of docs) {
@@ -52,12 +63,14 @@ export async function report(env, actor, a = {}) {
 
   // Totals
   const rangeInv = [...inv.values()].filter(inRange);
-  const collected = pays.filter(p => p.paid_at >= rg.from && p.paid_at <= rg.to);
+  const collectedPays = pays.filter(p => p.paid_at >= rg.from && p.paid_at <= rg.to);
+  const collectedRefunds = refunds.filter(r => String(r.refunded_at).slice(0, 10) >= rg.from && String(r.refunded_at).slice(0, 10) <= rg.to);
+  const collected = collectedPays.map(p => ({ ...p, amount: r2(+p.amount || 0) }));
   // A/R as of a date: invoices dated on/before as_of, minus payments on/before as_of
   const ar = { totals: Object.fromEntries(BUCKETS.map(b => [b, 0])), customers: {} };
   for (const d of inv.values()) {
     if (d.date > rg.as_of) continue;
-    const paid = (paidBy[d.id] || []).filter(p => p.paid_at <= rg.as_of).reduce((s, p) => s + p.amount, 0);
+    const paid = (paidBy[d.id] || []).filter(p => p.paid_at <= rg.as_of).reduce((s, p) => s + netAsOf(p, rg.as_of), 0);
     const bal = r2(d.total - paid);
     if (bal <= 0.004) continue;
     const past = daysPastDue(d.due_date, rg.as_of);
@@ -73,8 +86,8 @@ export async function report(env, actor, a = {}) {
   for (const c of Object.values(ar.customers)) for (const i of c.invoices) {
     const d = inv.get(i.document_id);
     i.due_date = d?.due_date || null;
-    i.overdue = isOverdue({ kind: 'invoice', status: d?.status, due_date: d?.due_date }, rg.as_of, i.balance);
-    i.days_overdue = i.overdue ? daysOverdue(d, rg.as_of) : 0;
+    i.days_overdue = daysPastDue(d?.due_date, rg.as_of);
+    i.overdue = i.balance > 0.004 && i.days_overdue > 0;
     if (i.overdue) { overdue.count++; overdue.total = r2(overdue.total + i.balance); overdue.invoices.push({ document_id: i.document_id, number: i.number, customer: c.customer, due_date: i.due_date, balance: i.balance, days_overdue: i.days_overdue }); }
   }
   overdue.invoices.sort((a, b) => b.days_overdue - a.days_overdue);
@@ -84,7 +97,7 @@ export async function report(env, actor, a = {}) {
   for (const d of rangeInv) {
     const t = d.tech || 'Unassigned', ty = d.job_type ? d.job_type.replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase()) : 'No job';
     for (const [m, k] of [[byTech, t], [byType, ty], [byMonth, month(d.date)]]) add(m, k, o => { o.invoices++; o.sales = r2(o.sales + d.sub); o.tax = r2(o.tax + d.tax); o.total = r2(o.total + d.total); });
-    const paidTo = (paidBy[d.id] || []).reduce((s, p) => s + p.amount, 0), frac = d.total > 0 ? Math.min(1, paidTo / d.total) : 0;
+    const paidTo = (paidBy[d.id] || []).reduce((s, p) => s + netAsOf(p, rg.as_of), 0), frac = d.total > 0 ? Math.min(1, paidTo / d.total) : 0;
     const tm = (taxM[month(d.date)] ||= { month: month(d.date), invoices: 0, taxable_sales: 0, tax_billed: 0, tax_collected: 0 });
     tm.invoices++; tm.taxable_sales = r2(tm.taxable_sales + d.taxable); tm.tax_billed = r2(tm.tax_billed + d.tax); tm.tax_collected = r2(tm.tax_collected + d.tax * frac);
   }
@@ -96,10 +109,16 @@ export async function report(env, actor, a = {}) {
     cardFees += fee;
     const o = (byMethod[m] ||= { method: m, payments: 0, amount: 0, card_fees: 0 }); o.payments++; o.amount = r2(o.amount + p.amount); o.card_fees = r2(o.card_fees + fee);
   }
+  for (const r of collectedRefunds) {
+    const p = pays.find(x => x.id === r.payment_id);
+    const m = p?.method || 'other';
+    const o = (byMethod[m] ||= { method: m, payments: 0, amount: 0, card_fees: 0 });
+    o.amount = r2(o.amount - (+r.amount || 0));
+  }
   const sortKey = (o, k) => Object.values(o).sort((a, b) => String(a[k]).localeCompare(String(b[k])));
   return {
     range: rg, terms_days: terms, note: 'Reporting only, computed from FSM invoices and payments. QuickBooks is the official books. Sales are before tax and card fees. Drafts and voided invoices are ignored.',
-    totals: { invoiced: r2(rangeInv.reduce((s, d) => s + d.total, 0)), invoices: rangeInv.length, collected: r2(collected.reduce((s, p) => s + p.amount, 0)), payments: collected.length, outstanding, overdue_count: overdue.count, overdue_total: overdue.total, card_fees_collected: r2(cardFees),
+    totals: { invoiced: r2(rangeInv.reduce((s, d) => s + d.total, 0)), invoices: rangeInv.length, collected: r2(collected.reduce((s, p) => s + p.amount, 0) - collectedRefunds.reduce((s, r) => s + (+r.amount || 0), 0)), payments: collected.length, outstanding, overdue_count: overdue.count, overdue_total: overdue.total, card_fees_collected: r2(cardFees),
       sales_before_tax: r2(rangeInv.reduce((s, d) => s + d.sub, 0)), tax_billed: r2(rangeInv.reduce((s, d) => s + d.tax, 0)) },
     aging: { as_of: rg.as_of, buckets: ar.totals, overdue, customers: Object.values(ar.customers).sort((a, b) => b.total - a.total) },
     sales: { by_tech: Object.values(byTech).sort((a, b) => b.sales - a.sales), by_job_type: Object.values(byType).sort((a, b) => b.sales - a.sales), by_month: sortKey(byMonth, 'key') },
