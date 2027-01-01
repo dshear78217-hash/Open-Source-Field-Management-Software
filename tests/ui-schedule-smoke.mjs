@@ -154,8 +154,8 @@ const overflow = await ev(`document.documentElement.scrollWidth<=document.docume
 ok(overflow, 'no page horizontal overflow at ' + width);
 await shot('mine');
 
-await ev(`(()=>{ const id=(window.ME&&ME.id)||0; localStorage['cp.schedLayout.'+id]='horizontal'; localStorage['cp.schedMode']='full'; localStorage['cp.schedList']=''; localStorage['cp.phoneSchedView']='board'; location.hash='#/schedule?date=${DATE}'; })()`);
-await ev(`const b=document.querySelector('[data-layout="horizontal"]'); if(b) b.click(); else location.reload();`);
+await ev(`(()=>{ localStorage['cp.schedMode']='full'; localStorage['cp.schedList']=''; localStorage['cp.phoneSchedView']='board'; location.hash='#/schedule?date=${DATE}'; })()`);
+await ev(`location.reload()`);
 await sleep(2500);
 const hzPack = await ev(`(()=>{
   const linesOf = el => [...el.querySelectorAll('.jname,.jgate,.jtel,.jaddr,.jnum,.jtime')].map(n=>{
@@ -189,14 +189,11 @@ const hzPack = await ev(`(()=>{
     };
   });
 })()`);
-const hzGrid = await ev(`!!document.querySelector('.hgrid') && document.querySelectorAll('.jblock.hz').length>=3`);
-console.log('  horizontal', JSON.stringify(hzPack).slice(0, 2000));
-ok(hzGrid && hzPack.length >= 3 && hzPack.every(b => b.hz), 'horizontal grid shows the jobs as .hz cards');
-ok(hzPack.every(b => b.name && b.tel && !b.jobNo && !b.addr && !b.time), 'horizontal cards show name + phone only (no # / address / time)');
-ok(hzPack.every(b => b.height >= 62), 'horizontal cards are tall enough (min 62px, got ' + Math.min(...hzPack.map(b=>b.height)) + ')');
-ok(hzPack.every(b => !b.lineOverlap), 'horizontal name/gate/phone lines do not overlap');
-const rowH = await ev(`Math.min(...[...document.querySelectorAll('.hgrid-row')].map(r=>r.getBoundingClientRect().height))`);
-ok(rowH >= 70, 'horizontal rows auto-size to at least 70px (got ' + rowH + ')');
+const dayGrid = await ev(`!!document.querySelector('.daygrid') && !document.querySelector('.hgrid') && document.querySelectorAll('.jblock').length>=3`);
+console.log('  vertical', JSON.stringify(hzPack).slice(0, 2000));
+ok(dayGrid && hzPack.length >= 3, 'vertical day grid shows the scheduled jobs');
+ok(hzPack.every(b => b.name), 'schedule cards show the customer name');
+ok(hzPack.every(b => !b.lineOverlap), 'schedule card lines do not overlap');
 ok(errs.length === 0, 'no JS exceptions ' + errs.join(' | ').slice(0, 300));
 console.log(fails ? `${fails} FAILED at ${width}` : `ALL PASS at ${width}`);
 ws.close(); chrome.kill();

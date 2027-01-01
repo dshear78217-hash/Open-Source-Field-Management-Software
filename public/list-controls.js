@@ -164,7 +164,7 @@ export function listControl(cfg) {
           + '<label class="lc-field"><span>' + esc(cfg.date.fields ? 'Date range' : cfg.date.label) + '</span><select data-lc-date>' + DATE_OPTIONS.map(([v, l]) => '<option value="' + v + '"' + (v === date.preset ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>'
           + '<form class="lc-custom" data-lc-custom' + (date.preset === 'custom' ? '' : ' hidden') + '><label class="lc-field"><span>From</span><input type="date" name="from" value="' + esc(date.from || '') + '"></label><label class="lc-field"><span>To</span><input type="date" name="to" value="' + esc(date.to || '') + '"></label><button type="submit" class="btn sm">Apply</button><span class="lc-error small" role="alert"></span></form>';
       }
-      return '<div class="lc-controls" data-lc="' + esc(key) + '"><div class="lc-row"><label class="lc-field lc-sort"><span>Sort by</span><select data-lc-sort>' + options.map(([v, l]) => '<option value="' + esc(v) + '"' + (v === sort ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' + dates + '</div>' + active + '</div>';
+      return '<div class="lc-controls" data-lc="' + esc(key) + '"><button type="button" class="btn ghost lc-toggle" aria-expanded="false">Sort &amp; filters</button><div class="lc-row"><label class="lc-field lc-sort"><span>Sort by</span><select data-lc-sort>' + options.map(([v, l]) => '<option value="' + esc(v) + '"' + (v === sort ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' + dates + '</div>' + active + '</div>';
     },
     pager(data, noun = 'results') {
       const total = +data.total || 0, pages = Math.max(1, +data.pages || 1);
@@ -188,6 +188,8 @@ export function listControl(cfg) {
       };
       root.querySelectorAll('[data-lc]').forEach(el => {
         if (el.dataset.lc !== key) return;
+        const toggle = el.querySelector('.lc-toggle');
+        if (toggle) toggle.onclick = () => toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
         const sel = el.querySelector('[data-lc-sort]');
         sel.onchange = () => { sort = sel.value; write('localStorage', sortKey, sort); refresh(); };
         if (cfg.urlSort) sel.onchange = () => {

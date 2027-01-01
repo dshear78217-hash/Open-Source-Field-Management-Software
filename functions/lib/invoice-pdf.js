@@ -47,6 +47,8 @@ export function invoicePdfText(inv) {
   const addr = [inv.address, [inv.city, inv.state].filter(Boolean).join(', '), inv.zip].filter(Boolean).join(' ');
   const lines = [];
   lines.push(`${inv.kind === 'estimate' ? 'Proposal' : 'Invoice'} ${inv.number || ''}`);
+  if (inv.invoice_name) lines.push(String(inv.invoice_name));
+  if (inv.customer_po) lines.push(`PO ${inv.customer_po}`);
   if (inv.wex_number) lines.push(`WEX ${inv.wex_number}`);
   lines.push(BRAND.companyName);
   if (BRAND.contactLine) lines.push(BRAND.contactLine);
@@ -211,6 +213,8 @@ export function renderInvoicePdf(inv) {
   const addrW = addrLines.flatMap(a => wrapW(a, 250, 9.5));
   const details = [
     [(prop ? 'Proposal' : 'Invoice') + ' #', inv.number || ''],
+    inv.invoice_name ? ['Name', inv.invoice_name] : null,
+    inv.customer_po ? ['PO #', inv.customer_po] : null,
     inv.issue_date ? ['Issued', day(inv.issue_date)] : null,
     !prop && inv.payment_terms ? ['Terms', inv.payment_terms] : null,
     !prop && inv.due_date ? ['Due', day(inv.due_date)] : null,

@@ -261,16 +261,6 @@ export async function resetScheduleTechOrder(env, actor, a = {}, ctx) {
   return getScheduleTechOrder(env, actor);
 }
 export async function listTrucks(env, actor) { must(actor, 'read'); return all(env, 'SELECT t.*, u.id tech_id, u.name tech FROM trucks t LEFT JOIN users u ON u.truck_id=t.id AND u.active=1 ORDER BY t.id'); }
-export async function updateTruck(env, actor, a, ctx) {
-  must(actor, 'admin');
-  await env.DB.prepare('UPDATE trucks SET name=coalesce(?,name), vehicle_no=coalesce(?,vehicle_no) WHERE id=?').bind(a.name ?? null, a.vehicle_no ?? null, a.id).run();
-  if (a.tech_id !== undefined) {
-    await env.DB.prepare('UPDATE users SET truck_id=NULL WHERE truck_id=?').bind(a.id).run();
-    if (a.tech_id) await env.DB.prepare('UPDATE users SET truck_id=? WHERE id=?').bind(a.id, a.tech_id).run();
-  }
-  await audit(env, actor, ctx, 'truck.update', 'truck', a.id, a);
-  return one(env, 'SELECT * FROM trucks WHERE id=?', a.id);
-}
 export async function truckMap(env, actor) { must(actor, 'admin'); return truckPositions(env); }
 
 // ---------------- customers ----------------
@@ -305,7 +295,7 @@ export async function getCustomer(env, actor, { id }) {
   return { ...c, locations,
     jobs: await attachVisitInvoiceCounts(env, (await all(env, `SELECT j.id,j.job_number,j.wex_id,j.created_at,j.type,j.status,j.job_status,j.label,j.summary,j.scheduled_start,j.scheduled_end,j.tech_id,j.approval,${LS.jobWorkDay('j')} AS work_date FROM jobs j WHERE j.customer_id=? ORDER BY ${LS.JOB_SORTS.work_desc}`, id)).map(decorate)),
     agreements: await withPlanNextVisits(env, await all(env, 'SELECT * FROM agreements WHERE customer_id=?', id)),
-    documents: await all(env, 'SELECT id,kind,number,status FROM documents WHERE customer_id=? ORDER BY id DESC', id) };
+    documents: await customerDocuments(env, id) };
 }
 export async function createCustomer(env, actor, a, ctx) {
   must(actor, 'schedule');
@@ -321,33 +311,41 @@ export async function createCustomer(env, actor, a, ctx) {
     const like = await (await import('./dedupe.js')).findCustomerDuplicates(env, { name: a.name, phone: a.phone, email: a.email, address: a.address });
     if (like.length) throw err(`This looks like an existing customer: #${like[0].id} ${like[0].name} (${like[0].reasons.join(', ')}). Use that customer, or create a new one anyway (force_duplicate) if it really is a different customer.`, 409, { duplicates: like, needs_decision: true });
   }
-  const r = await env.DB.prepare('INSERT INTO customers (name,phone,email,notes) VALUES (?,?,?,?) RETURNING id').bind(a.name, a.phone ?? null, a.email ?? null, a.notes ?? null).first();
-  let geo = null;
-  // v34: the address on a new customer is the main/billing address (one and the same). Service sub-locations are added later.
-  if (a.address) {
-    const split = splitUnit(a.address);
-    const unit = a.unit !== undefined && a.unit !== null && String(a.unit).trim() !== '' ? cleanUnit(a.unit) : split.unit;
-    const street = split.unit ? split.street : String(a.address).trim();
-    const city = a.city ?? 'Tucson', state = a.state ?? 'AZ', zip = a.zip ?? null;
-    await env.DB.prepare('UPDATE customers SET billing_address=?, billing_unit=?, billing_city=?, billing_state=?, billing_zip=? WHERE id=?')
-      .bind(street, unit ?? null, city, state, zip, r.id).run();
-    geo = await addLocation(env, actor, { customer_id: r.id, ...a.location, address: street, unit, city, state, zip, lat: a.lat, lng: a.lng, geofence_radius_m: a.geofence_radius_m, is_main: 1, label: a.label || 'Main' }, ctx);
+  const { CUSTOMER_TYPES, PAYMENTS, PREF_CONTACT } = await import('./profile.js');
+  for (const [key, choices] of [['customer_type', CUSTOMER_TYPES], ['preferred_payment', PAYMENTS], ['preferred_contact', PREF_CONTACT]]) {
+    if (a[key] && !choices.includes(a[key])) throw err(key + ' must be one of ' + choices.join(', '));
   }
-  const extra = {}; for (const k of ['customer_type', 'tags', 'preferred_payment', 'preferred_contact']) if (a[k] !== undefined) extra[k] = a[k];
-  if (Object.keys(extra).length) await (await import('./profile.js')).updateProfile(env, actor, { ...extra, id: r.id }, ctx);
+  const locations = [];
+  if (a.address) locations.push(await prepareLocation(env, { ...a.location, address: a.address, unit: a.unit,
+    city: a.city, state: a.state, zip: a.zip, lat: a.lat, lng: a.lng, geofence_radius_m: a.geofence_radius_m,
+    is_main: 1, label: a.label || 'Main' }));
+  const billing = locations[0]?.a;
+  if (a.service_location) locations.push(await prepareLocation(env, { ...a.service_location, is_main: 0 }));
+  const insert = env.DB.prepare(`INSERT INTO customers
+    (name,phone,email,notes,billing_address,billing_unit,billing_city,billing_state,billing_zip,
+     customer_type,customer_type_source,preferred_payment,preferred_contact,tags)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(...[a.name,a.phone,a.email,a.notes,
+      billing?.address, billing?.unit, billing && (billing.city ?? 'Tucson'), billing && (billing.state ?? 'AZ'), billing?.zip,
+      a.customer_type || 'residential', a.customer_type ? 'staff' : null, a.preferred_payment, a.preferred_contact,
+      Array.isArray(a.tags) ? a.tags.join(',') : a.tags].map(v => v ?? null));
+  // D1 batches are transactional. An automatically allocated INTEGER PRIMARY KEY
+  // is the highest customer id throughout this batch, including after location inserts.
+  const results = await env.DB.batch([insert, ...locations.map(l => locationInsert(env, l, true))]);
+  const r = results[0].results[0];
+  for (const [i,l] of locations.entries()) {
+    await auditLocation(env, actor, ctx, l, r.id, results[i+1].results[0].id);
+  }
+  const geo = { geocode_warning: locations.find(l => l.warn)?.warn };
   await audit(env, actor, ctx, 'customer.create', 'customer', r.id, { name: a.name });
   return { ...(await getCustomer(env, actor, { id: r.id })), ...(geo?.geocode_warning ? { geocode_warning: geo.geocode_warning } : {}) };
 }
-export async function updateCustomer(env, actor, a, ctx) {
-  must(actor, 'schedule');
-  const name = a.name !== undefined ? reqStr(a.name, 'name') : null;
-  const phone = a.phone !== undefined ? optStr(a.phone, 'phone') : null;
-  const email = a.email !== undefined ? optStr(a.email, 'email') : null;
-  const notes = a.notes !== undefined ? optStr(a.notes, 'notes') : null;
-  await env.DB.prepare('UPDATE customers SET name=coalesce(?,name),phone=coalesce(?,phone),email=coalesce(?,email),notes=coalesce(?,notes) WHERE id=?')
-    .bind(name, phone, email, notes, a.id).run();
-  await audit(env, actor, ctx, 'customer.update', 'customer', a.id, a);
-  return getCustomer(env, actor, { id: a.id });
+async function customerDocuments(env, customerId) {
+  const rows = await all(env, 'SELECT id,kind,number,status,issue_date,due_date,created_at,customer_po FROM documents WHERE customer_id=? ORDER BY id DESC', customerId);
+  const money = await documentMoneyByIds(env, rows.map(d => d.id));
+  return rows.map(d => {
+    const m = money.get(d.id) || {};
+    return { ...d, total: m.total ?? 0, balance: m.balance ?? 0, paid: m.paid ?? 0 };
+  });
 }
 export async function addLocation(env, actor, a, ctx) {
   must(actor, 'schedule');
@@ -355,6 +353,13 @@ export async function addLocation(env, actor, a, ctx) {
   const cid = +a.customer_id;
   if (!Number.isInteger(cid) || cid <= 0 || !(await one(env, 'SELECT id FROM customers WHERE id=?', cid))) throw err('Customer not found', 404);
   a.customer_id = cid;
+  const l = await prepareLocation(env, a);
+  if (l.isMain) await env.DB.prepare('UPDATE locations SET is_main=0 WHERE customer_id=?').bind(cid).run();
+  const r = await locationInsert(env,l,false).first();
+  await auditLocation(env,actor,ctx,l,cid,r.id);
+  return l.warn ? { ...r, geocode_warning:l.warn } : r;
+}
+async function prepareLocation(env,a) {
   if (!a.address) throw err('customer_id and address are required');
   a.address = reqStr(a.address, 'address');
   // v34: Unit# is its own field. A unit typed into the street line ("…, Unit 2202") is moved into it when no Unit# was given.
@@ -368,11 +373,16 @@ export async function addLocation(env, actor, a, ctx) {
   }
   const radius = a.geofence_radius_m != null ? Math.max(30, Math.min(2000, +a.geofence_radius_m)) : null;
   const isMain = a.is_main ? 1 : 0;
-  if (isMain) await env.DB.prepare('UPDATE locations SET is_main=0 WHERE customer_id=?').bind(a.customer_id).run();
-  const r = await env.DB.prepare('INSERT INTO locations (customer_id,label,address,unit,city,state,zip,lat,lng,gate_code,notes,access_code,access_notes,property_type,geofence_radius_m,is_main) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *')
-    .bind(a.customer_id, a.label ?? null, a.address, unit ?? null, a.city ?? 'Tucson', a.state ?? 'AZ', a.zip ?? null, lat, lng, a.gate_code ?? null, a.notes ?? null, a.access_code ?? a.gate_code ?? null, a.access_notes ?? null, a.property_type ?? null, radius, isMain).first();
-  await audit(env, actor, ctx, 'location.create', 'location', r.id, { customer_id: a.customer_id, address: a.address, lat, lng, geocoded: !warn && (num(a.lat) == null), is_main: isMain });
-  return warn ? { ...r, geocode_warning: warn } : r;
+  return { a: {...a,unit}, lat,lng,warn,radius,isMain };
+}
+function locationInsert(env,{a,lat,lng,radius,isMain},fresh) {
+  const parent = fresh ? '(SELECT MAX(id) FROM customers)' : '?';
+  return env.DB.prepare(`INSERT INTO locations (customer_id,label,address,unit,city,state,zip,lat,lng,gate_code,notes,access_code,access_notes,property_type,geofence_radius_m,is_main)
+    VALUES (${parent},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
+    .bind(...(fresh ? [] : [a.customer_id]), a.label ?? null, a.address, a.unit ?? null, a.city ?? 'Tucson', a.state ?? 'AZ', a.zip ?? null, lat, lng, a.gate_code ?? null, a.notes ?? null, a.access_code ?? a.gate_code ?? null, a.access_notes ?? null, a.property_type ?? null, radius, isMain);
+}
+async function auditLocation(env,actor,ctx,{a,lat,lng,warn,isMain},customer_id,id) {
+  await audit(env,actor,ctx,'location.create','location',id,{customer_id,address:a.address,lat,lng,geocoded:!warn && num(a.lat)==null,is_main:isMain});
 }
 
 /** Mark one location as the customer's main address (clears the flag on the others). */
@@ -878,6 +888,33 @@ async function resolveJobLocationId(env, actor, a, ctx) {
   throw err('This customer has several service addresses. Pass location_id, use_main=true for the main/billing address, or new_location to add a sub-location.', 400);
 }
 
+const PERMIT_STATUSES = ['needed', 'applied', 'issued', 'inspection_scheduled', 'passed', 'failed', 'closed'];
+const clipOffice = (v, n) => { const s = String(v ?? '').trim(); return s ? s.slice(0, n) : null; };
+function normPermitStatus(v) {
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const s = String(v).trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!PERMIT_STATUSES.includes(s)) throw err(`permit_status must be one of ${PERMIT_STATUSES.join(', ')}`);
+  return s;
+}
+async function optionalColumn(env, sql, ...binds) {
+  try { return await one(env, sql, ...binds); }
+  catch (e) { if (String(e?.message || e).includes('no such column')) return null; throw e; }
+}
+async function saveJobOfficeFields(env, id, a) {
+  const patch = {};
+  if (a.customer_po !== undefined) patch.customer_po = clipOffice(a.customer_po, 80);
+  if (a.permit_number !== undefined) patch.permit_number = clipOffice(a.permit_number, 80);
+  if (a.permit_jurisdiction !== undefined) patch.permit_jurisdiction = clipOffice(a.permit_jurisdiction, 80);
+  if (a.permit_status !== undefined) patch.permit_status = normPermitStatus(a.permit_status);
+  if (a.inspection_date !== undefined) {
+    if (a.inspection_date && !isIsoDay(a.inspection_date)) throw err(`inspection_date must be ${DATE_RANGE_MSG}`);
+    patch.inspection_date = a.inspection_date || null;
+  }
+  const cols = Object.keys(patch);
+  if (!cols.length) return;
+  await env.DB.prepare(`UPDATE jobs SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`).bind(...cols.map(c => patch[c]), id).run();
+}
+
 export async function createJob(env, actor, a, ctx) {
   must(actor, 'schedule');
   if (a.customer_id == null || a.customer_id === '') throw err('customer_id and summary are required');
@@ -911,6 +948,7 @@ export async function createJob(env, actor, a, ctx) {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(a.customer_id, loc, a.agreement_id ?? null, a.type, a.priority || (a.type === 'emergency' ? 'emergency' : 'normal'),
     a.summary, null, a.scheduled_start ?? null, a.scheduled_end ?? null, a.tech_id ?? null, a.truck_id ?? null, num(a.geofence_radius_m), pending ? 'pending' : null, actorLabel(actor), a.label ? String(a.label).toUpperCase() : null, null, null, a.requested_window ? String(a.requested_window).slice(0, 80) : null, num(a.duration_min), job_number).first();
   if (a.access_code || a.access_notes) await env.DB.prepare('UPDATE jobs SET access_code=?, access_notes=? WHERE id=?').bind(a.access_code ?? null, a.access_notes ?? null, r.id).run();
+  await saveJobOfficeFields(env, r.id, a);
   const custRow = await one(env, 'SELECT customer_id FROM jobs WHERE id=?', r.id);
   const people = [...(Array.isArray(a.contacts) ? a.contacts : []), ...(a.tenant_name || a.tenant_phone ? [{ role: 'tenant', name: a.tenant_name || 'Tenant', phone: a.tenant_phone }] : [])];
   for (const c of people) await addContactRow(env, { ...c, customer_id: custRow.customer_id, location_id: loc, job_id: r.id });
@@ -983,11 +1021,19 @@ export async function updateJob(env, actor, a, ctx) {
   const j = await one(env, 'SELECT * FROM jobs WHERE id=?', a.id);
   if (!j) throw err('Job not found', 404);
   if (a.scheduled_start || a.tech_id) await assertServiceable(env, actor, j.customer_id, a);
-  const keys = ['type', 'priority', 'summary', 'label', 'confirmed', 'access_code', 'access_notes', 'scheduled_start', 'scheduled_end', 'tech_id', 'truck_id', 'location_id', 'geofence_radius_m', 'auto_status', 'duration_min'];
+  const keys = ['type', 'priority', 'summary', 'label', 'confirmed', 'access_code', 'access_notes', 'scheduled_start', 'scheduled_end', 'tech_id', 'truck_id', 'location_id', 'geofence_radius_m', 'auto_status', 'duration_min', 'customer_po', 'permit_number', 'permit_jurisdiction', 'permit_status', 'inspection_date'];
   if (a.duration_min === undefined && (a.duration_minutes !== undefined || a.duration !== undefined)) a.duration_min = durationFromArgs(a);
   else if (a.duration_min !== undefined && a.duration_min !== null && a.duration_min !== '') a.duration_min = parseJobDuration(a.duration_min);
   const patch = Object.fromEntries(keys.filter(k => a[k] !== undefined).map(k => [k, a[k] === '' ? null : a[k]]));
   if (patch.summary != null) patch.summary = reqStr(patch.summary, 'summary');
+  if (patch.customer_po !== undefined) patch.customer_po = clipOffice(patch.customer_po, 80);
+  if (patch.permit_number !== undefined) patch.permit_number = clipOffice(patch.permit_number, 80);
+  if (patch.permit_jurisdiction !== undefined) patch.permit_jurisdiction = clipOffice(patch.permit_jurisdiction, 80);
+  if (patch.permit_status !== undefined) patch.permit_status = normPermitStatus(patch.permit_status);
+  if (patch.inspection_date !== undefined) {
+    if (patch.inspection_date && !isIsoDay(patch.inspection_date)) throw err(`inspection_date must be ${DATE_RANGE_MSG}`);
+    patch.inspection_date = patch.inspection_date || null;
+  }
 
   const isUnschedule = 'scheduled_start' in patch && patch.scheduled_start === null;
   if (actor.type === 'user' && actor.role === 'tech') {
@@ -1397,6 +1443,12 @@ export async function createDocument(env, actor, a, ctx) {
   const dates = checkDocDates(a, { issue_date: azToday() });
   const r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date) VALUES (?,'pending',?,?,?,?,?,?,?,?,?) RETURNING id")
     .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
+  const jobPo = a.job_id ? (await optionalColumn(env, 'SELECT customer_po FROM jobs WHERE id=?', a.job_id))?.customer_po : null;
+  const po = clipOffice(a.customer_po !== undefined ? a.customer_po : jobPo, 80);
+  if (po) {
+    try { await env.DB.prepare('UPDATE documents SET customer_po=? WHERE id=?').bind(po, r.id).run(); }
+    catch (e) { if (!String(e?.message || e).includes('no such column')) throw e; }
+  }
   const custEx = (await one(env, 'SELECT tax_exempt FROM customers WHERE id=?', customer))?.tax_exempt;
   const exempt = a.tax_exempt != null && actor.type === 'user' && actor.role === 'admin' ? (a.tax_exempt ? 1 : 0) : (custEx ? 1 : 0);
   if (exempt) await env.DB.prepare('UPDATE documents SET tax_exempt=1 WHERE id=?').bind(r.id).run();
@@ -1633,8 +1685,8 @@ export async function updateDocument(env, actor, a, ctx) {   // = "Save Progress
   }
   const before = await getDocument(env, actor, { id: a.id });
   const dts = checkDocDates(a, d);
-  await env.DB.prepare('UPDATE documents SET tax_rate=coalesce(?,tax_rate), notes=coalesce(?,notes), pay_method=coalesce(?,pay_method), discount_type=?, discount_value=?, issue_date=?, payment_terms=?, due_date=?, invoice_name=? WHERE id=?')
-    .bind(num(a.tax_rate), a.notes ?? null, a.pay_method ?? null, dType, dVal ?? 0, dts.issue_date, dts.payment_terms, dts.due_date, a.invoice_name === undefined ? (d.invoice_name ?? null) : (String(a.invoice_name || '').trim().slice(0, 80) || null), a.id).run();
+  await env.DB.prepare('UPDATE documents SET tax_rate=coalesce(?,tax_rate), notes=coalesce(?,notes), pay_method=coalesce(?,pay_method), discount_type=?, discount_value=?, issue_date=?, payment_terms=?, due_date=?, invoice_name=?, customer_po=? WHERE id=?')
+    .bind(num(a.tax_rate), a.notes ?? null, a.pay_method ?? null, dType, dVal ?? 0, dts.issue_date, dts.payment_terms, dts.due_date, a.invoice_name === undefined ? (d.invoice_name ?? null) : (String(a.invoice_name || '').trim().slice(0, 80) || null), a.customer_po === undefined ? (d.customer_po ?? null) : clipOffice(a.customer_po, 80), a.id).run();
   if (a.tax_exempt != null && (actor.role === 'admin' || (actor.type === 'user' && actor.role === 'admin'))) {
     await env.DB.prepare('UPDATE documents SET tax_exempt=? WHERE id=?').bind(a.tax_exempt ? 1 : 0, a.id).run();
   }
@@ -1752,7 +1804,7 @@ export async function convertDocument(env, actor, a, ctx) {
   const r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,tax_exempt,notes,created_by,pay_method,discount_type,discount_value,source_document_id,issue_date,payment_terms,due_date,visit_id) VALUES ('invoice','pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id")
     .bind(src.job_id, src.customer_id, src.tax_rate, src.tax_exempt ? 1 : 0, src.notes ?? null, actorLabel(actor), src.pay_method ?? null, src.discount_type ?? null, src.discount_value ?? 0, src.id, src.issue_date ?? null, src.payment_terms ?? null, src.due_date ?? null, src.visit_id ?? null).first();
   const number = await assignDocumentNumber(env, { kind: 'invoice', job_id: src.job_id, customer_id: src.customer_id, id: r.id });
-  await env.DB.prepare('UPDATE documents SET number=? WHERE id=?').bind(number, r.id).run();
+  await env.DB.prepare('UPDATE documents SET number=?, customer_po=? WHERE id=?').bind(number, src.customer_po ?? null, r.id).run();
   for (const l of src.lines)
     await env.DB.prepare('INSERT INTO line_items (document_id,description,qty,unit_price,taxable,price_book_id,price_tier,receipt_cost,name,unit_cost,cost_category,manual_price,use_markup) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .bind(r.id, l.description, l.qty, l.unit_price, l.taxable, l.price_book_id ?? null, l.price_tier ?? null, l.receipt_cost ?? null, l.name ?? null, l.unit_cost ?? null, l.cost_category ?? null, l.manual_price ? 1 : 0, l.use_markup == null ? null : (l.use_markup ? 1 : 0)).run();

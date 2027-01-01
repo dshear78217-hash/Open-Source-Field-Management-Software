@@ -81,11 +81,12 @@ export async function renderPrintHtml(env, actor, { id }) {
   <div class="hdr-doc">
     <div class="k">${esc(title)}</div>
     <div class="n">${esc(d.number)}</div>
+    ${d.invoice_name ? `<div class="s">${esc(d.invoice_name)}</div>` : ''}
   </div>
 </div>
 <div class="meta">
   <div><b>Bill to</b><br>${esc(d.customer)}${addr ? `<br>${esc(addr)}` : ''}</div>
-  <div>${d.issue_date ? `Issued: <b>${esc(day(d.issue_date))}</b><br>` : ''}${d.payment_terms ? `Terms: ${esc(d.payment_terms)}<br>` : ''}${d.due_date ? `Due: <b>${esc(day(d.due_date))}</b><br>` : ''}${d.job_no ? `Job: ${esc(d.job_no)}` : ''}</div>
+  <div>${d.invoice_name ? `Name: <b>${esc(d.invoice_name)}</b><br>` : ''}${d.customer_po ? `PO: <b>${esc(d.customer_po)}</b><br>` : ''}${d.issue_date ? `Issued: <b>${esc(day(d.issue_date))}</b><br>` : ''}${d.payment_terms ? `Terms: ${esc(d.payment_terms)}<br>` : ''}${d.due_date ? `Due: <b>${esc(day(d.due_date))}</b><br>` : ''}${d.job_no ? `Job: ${esc(d.job_no)}` : ''}</div>
 </div>
 <table><tr><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr>${rows}</table>
 <table class="tot" style="width:280px;margin-left:auto"><tr><td>Subtotal</td><td class="r">${money(t.subtotal)}</td></tr>${t.discount ? `<tr><td>Discount</td><td class="r">-${money(t.discount)}</td></tr>` : ''}${t.tax_exempt ? `<tr><td>Tax exempt</td><td class="r">${money(0)}</td></tr>` : t.tax ? `<tr><td>Tax (${esc(t.tax_rate)}%)</td><td class="r">${money(t.tax)}</td></tr>` : ''}${t.card_surcharge ? `<tr><td>Card fee</td><td class="r">${money(t.card_surcharge)}</td></tr>` : ''}

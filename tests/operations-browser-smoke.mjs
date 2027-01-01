@@ -89,9 +89,9 @@ try{
   assert.ok(last.count>=5&&last.visible,'last schedule column must be reachable by scrolling');
 
   await page.goto(base+'#/jobs?f=all');await page.getByRole('heading',{name:'Jobs',exact:true}).waitFor({timeout:15000});
-  assert.ok(await page.locator('tr[data-go]').count()>0);await page.getByRole('button',{name:'Show filter counts'}).click();await page.getByRole('button',{name:'Counts shown'}).waitFor({timeout:15000});
+  assert.ok(await page.locator('tr[data-go]').count()>0);
   await page.locator('tr[data-go] a').first().click();await page.waitForURL(/#\/jobs\/\d+/);
-  console.log('Compact Jobs list, optional filter counts and job detail navigation passed.');
+  console.log('Compact Jobs list and job detail navigation passed.');
   await page.setViewportSize({width:390,height:844});
   await page.goto('http://127.0.0.1:'+server.address().port+'/?as=alex.tech@example.com#/tech');
   await page.getByRole('heading',{name:/Today ·/}).waitFor({timeout:15000});

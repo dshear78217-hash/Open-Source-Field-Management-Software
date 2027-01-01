@@ -382,3 +382,7 @@ UPDATE documents
      ) x
    )
  WHERE job_id IS NULL;
+-- Demo due dates so unpaid invoices land in aging buckets.
+UPDATE documents SET issue_date=coalesce(issue_date, date(coalesce(finalized_at, created_at), '-7 hours')),
+  due_date=CASE id WHEN 3 THEN date('now','-7 hours','-2 days') WHEN 7 THEN date('now','-7 hours','-45 days') WHEN 8 THEN date('now','-7 hours','-15 days') ELSE due_date END
+WHERE kind='invoice' AND status IN ('final','sent','partial');

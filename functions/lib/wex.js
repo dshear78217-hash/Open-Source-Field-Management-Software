@@ -369,19 +369,8 @@ export async function duplicatePriceItem(env, actor, a, ctx) {
 // The built-in drafter is rule-based (no LLM on the server). An AI agent over MCP can send its own `lines` and `note`;
 // they go through the same approval step. Nothing is ever finalized, sent or paid from here.
 const CLOSING = 'Tested unit function, no other issues at this time.';
-const FILLER = /\b(um+|uh+|you know|like,|basically|okay so|ok so|so yeah)\b[, ]*/gi;
 const PARTS = /(capacitor|contactor|motor|float switch|thermostat|filter|igniter|flame sensor|relay|fuse|breaker|transformer|pump|valve|belt|board|blower|coil|sensor)/i;
 
-export function polishNote(text) {
-  let t = String(text || '').replace(FILLER, '').replace(/\s+/g, ' ').trim();
-  const sentences = t.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean).map(s => {
-    s = s.replace(/^(and|then|so)\s+/i, '');
-    s = s.charAt(0).toUpperCase() + s.slice(1);
-    return /[.!?]$/.test(s) ? s : s + '.';
-  });
-  // "I" / "we" -> neutral invoice voice
-  return sentences.map(s => s.replace(/\bI (found|replaced|cleaned|checked|tested|measured|installed|repaired|reset|cleared|changed|tightened)\b/g, (m, v) => v.charAt(0).toUpperCase() + v.slice(1)).replace(/^We /, '')).join(' ');
-}
 export async function draftLinesFromText(env, text) {
   const t = String(text || '').toLowerCase();
   const book = await all(env, "SELECT * FROM price_book WHERE active=1");
