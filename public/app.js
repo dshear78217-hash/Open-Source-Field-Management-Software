@@ -1,6 +1,9 @@
-import { operationsUI } from './operations-ui.js?v=40.34.0';
+import { recovery, purgeExpiredDrafts } from './recovery.js?v=40.37.0';
+import { customerNavigateChoice } from './navigate.js?v=40.37.0';
+let drafts;
+import { operationsUI } from './operations-ui.js?v=40.37.0';
 import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.34.0';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.37.0';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -212,6 +215,9 @@ let ROUTE_GEN = 0;
 function stale(tok) { return tok !== ROUTE_GEN; }
 function setApp(html, tok) {
   if (tok !== ROUTE_GEN) return false;
+  const page = location.hash.split('?')[0];
+  if ($('#app').dataset.page !== page) window.scrollTo(0, 0);
+  $('#app').dataset.page = page;
   $('#app').innerHTML = html;
   return true;
 }
@@ -351,6 +357,7 @@ async function boot() {
     if (!setApp(`<div class="card"><h2>Sign-in problem</h2><p>${esc(e.message)}</p></div>`, _rt)) return;
     throw e;
   });
+  purgeExpiredDrafts(BASE);
   if (!ME) {
     document.body.classList.add('ready', 'signed-out');
     if ($('#nav')) $('#nav').innerHTML = '';
@@ -358,6 +365,7 @@ async function boot() {
     if ($('#who')) $('#who').innerHTML = '';
     return signInPage();
   }
+  drafts = recovery(BASE, ME.id ?? ME.email ?? ME.role);
   document.body.classList.toggle('tech', ME.role === 'tech');
   applyLayout();
   applyTypeColors(ME.type_colors);
@@ -370,6 +378,7 @@ async function boot() {
     phoneMq.addEventListener('change', () => { syncPhoneClass(); route(); });
   }
   let who = `${esc(ME.name)} · ${ME.role}`;
+  who += ' <button type="button" class="btn ghost sm" id="cleardrafts">Clear drafts</button>';
   if (ME.auth === 'session') who += ' <button type="button" class="btn ghost sm" id="signout">Sign out</button>';
   if (ME.dev) {
     const techs = [['office@example.com', 'Demo Office (admin)'], ['alex.tech@example.com', 'Alex (tech)'], ['sam.tech@example.com', 'Sam (tech)'], ['jordan.tech@example.com', 'Jordan (tech)']];
@@ -377,6 +386,8 @@ async function boot() {
   }
   $('#who').innerHTML = who;
   $('#signout')?.addEventListener('click', signOut);
+  $('#cleardrafts')?.addEventListener('click', () => { if (!confirm('Clear drafts stored for you on this device?')) return; drafts.clear(); customerDraft = null; toast('Drafts cleared'); });
+  if (drafts) drafts.onClear = () => { customerDraft = null; };
   roBanner();
   $('#devas')?.addEventListener('change', e => { localStorage.devUser = e.target.value; location.hash = e.target.value.includes('tech') ? '#/tech' : '#/'; location.reload(); });
   const techOk = h => /#\/(tech|jobs|chat|customers|documents|schedule|queue|signin|inventory)(\/|$|\?)/.test(h) || /^(#\/?(\?.*)?)?$/.test(h || '#/');
@@ -421,7 +432,11 @@ function buildTabbar() {
 }
 /** Wipe the offline copies of API data (sign-out, or a different view) so a shared phone never shows the last person's data. */
 async function clearCaches() { try { for (const k of await caches.keys()) await caches.delete(k); } catch {} }
-async function signOut() { await fetch(BASE + '/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); await clearCaches(); const root = BASE || '/'; location.href = root.endsWith('/') ? root : root + '/'; }
+async function signOut() {
+  if (!confirm('Sign out and clear your local drafts on this device?')) return;
+  drafts?.clear();
+  customerDraft = null;
+ sessionStorage.removeItem("showDispatchCodes"); await fetch(BASE + '/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); await clearCaches(); const root = BASE || '/'; location.href = root.endsWith('/') ? root : root + '/'; }
 function roBanner() {
   document.getElementById('robanner')?.remove();
   if (!ME || !ME.read_only || ME.dev) return;
@@ -440,7 +455,7 @@ function closeMenu() {
 const OPS_UI = operationsUI({api,post,esc,setApp,toast,qs:()=>qs(),today:()=>today(),me:()=>ME,route:()=>route(),token:()=>ROUTE_GEN,base:BASE,
   invalidate:()=>{SCHED_CACHE.clear();SCHED_EXTRAS=null;},setFlags:flags=>{ME.operations_modules=flags;route();}});
 const ROUTES = [
-  [/^#\/inventory\/used-list/, OPS_UI.usedListPage],[/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage], [/^#\/inventory(?:[/?]|$)/, OPS_UI.inventoryPage], [/^#\/smart-dispatch(?:[/?]|$)/, OPS_UI.dispatchPage], [/^#\/operations-modules(?:[/?]|$)/, OPS_UI.modulesPage], [/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage],
+  [/^#\/inventory\/used-list/, OPS_UI.usedListPage],[/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage], [/^#\/inventory(?:[/?]|$)/, OPS_UI.inventoryPage], [/^#\/smart-dispatch(?:[/?]|$)/, OPS_UI.dispatchPage], [/^#\/operations-modules(?:[/?]|$)/, OPS_UI.modulesPage],
   [/^#\/?(\?.*)?$/, schedule], [/^#\/(schedule|dispatch)/, schedule], [/^#\/queue/, queuePage], [/^#\/jobs\/new/, newJob], [/^#\/jobs\/(\d+)\/([a-z-]+)/, jobDetail], [/^#\/jobs\/(\d+)/, jobDetail], [/^#\/jobs/, jobsPage], [/^#\/flags/, flagsPage], [/^#\/colors/, colorsPage], [/^#\/on-call/, onCallPage], [/^#\/callbacks/, callbacksPage], [/^#\/tech-order/, techOrderPage], [/^#\/email/, emailSettingsPage], [/^#\/settings/, settingsPage],
   [/^#\/customers\/new/, newCustomer], [/^#\/customers\/(\d+)\/all-notes/, customerNotesScreen], [/^#\/customers\/(\d+)/, customerDetail], [/^#\/customers/, customers],
   [/^#\/proposals/, proposals], [/^#\/documents\/(\d+)/, docView], [/^#\/documents/, documents], [/^#\/agreements/, agreements], [/^#\/map/, truckMap],
@@ -653,7 +668,6 @@ document.addEventListener('submit', async ev => {
     toast(form.dataset.plan ? 'Windows saved' : 'Enrolled in PPP'); route();
   } catch (e) { toast(e.message || 'Could not save'); }
 });
-const pppAlertSeen = new Set();
 /** Office-only sticky "plan visit coming up" note (modeled on the completed-invoice note). Follows staff page to page. */
 async function refreshPlanBar() {
   let bar = $('#ppp-bar');
@@ -672,8 +686,6 @@ async function refreshPlanBar() {
       <div class="ppp-menu" hidden>${items.map(i => `<div class="ppp-item${i.alert ? ' alert' : ''}"><a href="#/customers/${i.customer_id}">★ ${esc(i.customer)}</a> <span class="small">${esc(i.next_visit_due)}${i.next_service_window ? ' · ' + esc(i.next_service_window.label) : ''} · ${when(i)}</span> ${i.next_visit_job ? `<a class="btn sm blue" href="#/jobs/${i.next_visit_job.id}">Open checkup</a>` : `<button type="button" class="btn sm blue" data-sched="${i.id}">Book visit</button>`}${i.alert ? ` <button type="button" class="btn sm" data-ppp-ack="${i.id}">Got it</button>` : ''}</div>`).join('')}</div>`;
     bar.querySelector('[data-ppp-menu]').onclick = ev => { ev.preventDefault(); const m = bar.querySelector('.ppp-menu'); m.hidden = !m.hidden; };
     bar.querySelectorAll('[data-sched]').forEach(b => b.onclick = async () => { const j = await post(`/agreements/${b.dataset.sched}/schedule`, {}); toast('Visit booked'); location.hash = `#/jobs/${j.id}`; });
-    const fresh = alerts.filter(i => !pppAlertSeen.has(i.id + '@' + i.next_visit_due));
-    if (fresh.length) { fresh.forEach(i => pppAlertSeen.add(i.id + '@' + i.next_visit_due)); toast(`⚠️ Plan visit alert: ${fresh.map(i => `${i.customer} (${when(i)})`).join(', ')}`); }
   } catch { hide(); }
 }
 const qs = () => new URLSearchParams(location.hash.split('?')[1] || '');
@@ -791,7 +803,7 @@ async function flushQueue(){
 window.addEventListener('online',flushQueue);
 window.addEventListener('focus',flushQueue);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.34.0').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.37.0').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -922,15 +934,6 @@ function wireVisits(j, tl, redo) {
     d.querySelector('#vdelok').onclick = async () => { try { await del(`/jobs/${j.id}/visits/${v.id}`); d.close(); toast('Visit removed'); redo(); } catch (e) { toast(e.message); } };
   });
 }
-function jobCard(j, techsList, opts = {}) {
-  return `<div class="jc ${jobTypeClass(j)} ${j.status === 'complete' ? 'done' : ''}${!j.tech_id && j.scheduled_start ? ' unassigned' : ''}">
-    <div class="row">${jn(j)} <b>${hm(j.scheduled_start) ? hm(j.scheduled_start) + '–' + hm(j.scheduled_end) : 'No time yet'}</b><span class="sp"></span>${j.tech_id ? avatar({ id: j.tech_id, name: j.tech, nickname: j.tech_nickname, has_photo: j.tech_has_photo, photo_at: j.tech_photo_at }, 'sm') : ''}${pill(j.status)}</div>
-    <div class="small">${typeLbl(j)} ${prio(j.priority)} ${pend(j)}</div>
-    <a href="#/jobs/${j.id}">${esc(j.summary)}</a> ${visitTag(j)}
-    <div class="muted small">${esc(withUnit(j.address, j.unit))}${j.city ? ', ' + esc(j.city) : ''}</div>${visitRollLine(j)}${techsLine(j)}${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}${accessHtml(j)}
-    ${j.actual_start ? `<div class="small muted">Actual ${hm(j.actual_start && fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min) : ' (running)'}</div>` : ''}
-    ${opts.assign ? `<select data-assign="${j.id}"><option value="">Unassigned</option>${techsList.map(t => `<option value="${t.id}" ${t.id === j.tech_id ? 'selected' : ''} title="${esc(fullTechName(t))}">${esc(shortTech(t))}</option>`).join('')}</select>` : ''}</div>`;
-}
 const fmtLocal = iso => new Date(Date.parse(iso) - 7 * 3600e3).toISOString();
 
 // ---------------- Schedule (dashboard merged in) + always-visible Service Queue ----------------
@@ -1008,17 +1011,6 @@ function historyFold(hist) {
     return `<li><b>${esc(act)}</b> · ${esc(e.actor_name || '')} <span class="small muted">${fmtAt(e.at)}${e.via ? ' · ' + esc(String(e.via).split(':')[0]) : ''}</span>${ch ? `<div class="small muted">${esc(ch)}</div>` : ''}</li>`;
   }).join('');
   return `<details class="history-fold"><summary>Last edited by ${esc(last.actor_name)}, ${fmtAt(last.at)} · ${n} change${n === 1 ? '' : 's'}</summary><ul class="timeline hist">${items}</ul></details>`;
-}
-function attList(items, { jobLink } = {}) {
-  if (!items?.length) return '<p class="muted">No attachments yet</p>';
-  return `<ul class="att-list">${items.map(p => {
-    const href = BASE + `/api/photos/${p.job_id}/${p.id}`;
-    const isImg = /^image\//.test(p.content_type || '');
-    const preview = isImg ? `<a class="att-preview" href="${href}" target="_blank" rel="noopener"><img src="${href}" alt=""></a>` : `<a class="btn ghost sm" href="${href}" target="_blank" rel="noopener">Open</a>`;
-    const jlink = jobLink && p.job_id ? `<a href="#/jobs/${p.job_id}">${esc(p.job_no || '')}</a>` : esc(p.job_no || '');
-    const kb = p.size != null ? (p.size >= 1048576 ? (p.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(p.size / 1024)) + ' KB') : '';
-    return `<li>${preview}<div><b>${esc(p.filename || 'file')}</b><div class="small muted">${fmtAt(p.at)}${jlink ? ' · ' + jlink : ''} · ${esc(p.uploaded_by || '')} · ${esc(p.content_type || '')}${kb ? ' · ' + kb : ''}</div></div></li>`;
-  }).join('')}</ul>`;
 }
 async function cropCircle(file) {
   const img = await createImageBitmap(file);
@@ -1215,7 +1207,6 @@ function bindAddressSuggest(root) {
   });
 }
 
-const attForm = id => `<form id="attform" class="att-form"><div class="row"><input type="file" name="file" id="attfile" accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.rtf"><input type="file" name="cam" id="attcam" accept="image/*" capture="environment" class="cam-input"><button type="button" class="btn ghost sm" id="attcam-btn">Take photo</button><input name="note" placeholder="Optional note" style="flex:1"><button class="btn sm">Add file</button></div><p class="small muted">Photos (shrunk in the browser), PDFs up to 2 MB, and office documents up to 1 MB. On a phone, Take photo opens the camera.</p></form>`;
 async function uploadJobFile(jobId, file, note) {
   const fd = new FormData(); fd.append('photo', file); fd.append('kind', (file.type || '').startsWith('image/') ? 'photo' : 'attachment');
   if (note) fd.append('note', note);
@@ -1455,8 +1446,8 @@ function jobBlock(j, flagged, opt = {}) {
   }
   const dragOk = opt.drag && j.status === 'idle' && !j.helper_for_tech_id && j.visit_id;
   const phone = scheduleCardPhone(j);
-  const gate = scheduleGateCode(j);
-  const gate2 = scheduleSecondGateCode(j);
+  const gate = sessionStorage.showDispatchCodes === 'yes' ? scheduleGateCode(j) : '';
+  const gate2 = gate ? scheduleSecondGateCode(j) : '';
   const gateShort = g => String(g).replace(/\s*\(demo\)\s*/ig, " ").replace(/^\s*(gate\s*code|gate|access\s*code|code|door\s*code)\s*[:#-]?\s*/i, "").trim() || String(g);
   const gateTitle = gate2 ? `${gate} · gate ${gate2}` : gate;
   const gateHtml = gate ? `<span class="jgate" title="${esc(gateTitle)}">🔑 ${esc(gateShort(gate))}</span>${gate2 ? `<span class="jgate jgate2" title="${esc(gateTitle)}">gate ${esc(gateShort(gate2))}</span>` : ''}` : '';
@@ -1477,8 +1468,6 @@ function hourLane() {
 
 // ---------------- Schedule: layout toggle, queue panel, drag and drop ----------------
 const PXH = 2; // horizontal layout: pixels per minute (an hour is 120px wide)
-const schedLayoutKey = () => `cp.schedLayout.${(typeof ME !== 'undefined' && ME && ME.id) || 0}`;
-const schedLayout = () => localStorage[schedLayoutKey()] === 'horizontal' ? 'horizontal' : 'vertical';
 const clk = m => { m = Math.round(m); const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h % 12 || 12}:${String(mm).padStart(2, '0')}${h < 12 ? 'a' : 'p'}`; };
 const canPlace = () => !!ME && ME.role !== 'tech' && !(ME.read_only && !ME.dev);
 let SQ_UPCOMING_OPEN = false;
@@ -1762,7 +1751,7 @@ async function schedule() {
     throw e;
   }
   if (stale(_rt)) return;
-  const horiz = schedLayout() === 'horizontal';
+  const horiz = false;
   const flagRows = Array.isArray(flags) ? flags : [];
   const flagIds = new Set(flagRows.filter(f => !f.complete).map(f => f.job_id));
   const keep = j => !hideDone || j.status !== 'complete';
@@ -1857,12 +1846,7 @@ async function schedule() {
           <button type="button" class="seg-btn ${mode === 'full' ? 'on' : ''}" data-mode="full" role="tab" aria-selected="${mode === 'full'}">Full day</button>
           <button type="button" class="seg-btn ${mode === 'mine' ? 'on' : ''}" data-mode="mine" role="tab" aria-selected="${mode === 'mine'}">My schedule</button>
         </div>
-        <div class="seg seg-layout" role="group" aria-label="Schedule layout">
-          <button type="button" class="seg-btn ${!horiz ? 'on' : ''}" data-layout="vertical" aria-pressed="${!horiz}" title="Time runs down, techs across">⇵ Vertical</button>
-          <button type="button" class="seg-btn ${horiz ? 'on' : ''}" data-layout="horizontal" aria-pressed="${horiz}" title="Techs are rows, time runs across">⇄ Horizontal</button>
-        </div>
       </div>
-      ${!isPhone() && !listOn && !horiz && mode === 'full' ? `<div class="colw-ctl" role="group" aria-label="Column width"><span class="colw-lbl">Cols</span><button type="button" id="colw-dec" title="Narrower columns">−</button><button type="button" id="colw-fit" title="Auto-fit columns">Fit</button><button type="button" id="colw-inc" title="Wider columns">+</button></div>` : ''}
       ${mode === 'mine' ? `<label class="me-pick">${picked === ME.id ? 'Me' : 'Showing'} <select id="my-tech">${techOpts}</select></label>` : ''}
       ${isPhone() && isNewLayout() ? '</details>' : ''}
     </div>
@@ -1874,7 +1858,7 @@ async function schedule() {
     ${attn || d.flags_due.length ? `<div class="alerts">${d.pending_jobs.map(j => `<div class="alert">🕐 Agent booking ${jn(j)} ${esc(j.summary)} <button class="btn ok sm" data-apj="${j.id}">Approve</button></div>`).join('')}
       ${d.suggestions.map(x => `<div class="alert">📍 GPS says ${x.job_id ? jn({ id: x.job_id, job_no: x.job_no }) : `<b>${x.job_no || ''}</b>`} ${esc(x.customer)} looks done <button class="btn ok sm" data-sg="${x.id}" data-acc="1">Mark Done…</button> <button class="btn ghost sm" data-sg="${x.id}" data-acc="0">Dismiss</button></div>`).join('')}
       ${d.invoice_prompts.map(p => `<div class="alert">🧾 ${jn({ id: p.id, job_no: p.job_no })} ${esc(p.customer)} is complete: <a href="#/jobs/${p.id}">dictate the invoice</a></div>`).join('')}
-      ${d.flags_due.length ? `<div class="alert">🚩 <a href="#/flags">${d.flags_due.length} follow-up flag(s) due</a></div>` : ''}</div>` : ''}
+      ${d.flags_due.length ? `<div class="alert">🚩 <a href="#/flags">${d.flags_due.length} follow-up${d.flags_due.length === 1 ? '' : 's'} due</a></div>` : ''}</div>` : ''}
     <div class="sched-body${queue ? ' has-queue' : ''}"><div class="sched-main">${grid}</div>${queue && canPlace() ? queueAside(queue, qs().get('queue') === '1' && matchMedia('(max-width:1500px)').matches) : ''}</div>
   </div>`, _rt)) return;
   SQ = { items: queue ? [...(queue.items || []), ...(queue.upcoming || [])] : [], techs, date };
@@ -1906,14 +1890,6 @@ async function schedule() {
   $('#sched-list').onclick = () => { localStorage[SCHED_LIST_KEY] = listOn ? '' : '1'; schedule(); };
   document.querySelectorAll('[data-phsched]').forEach(b => b.onclick = () => { localStorage[PHONE_SCHED_KEY] = b.dataset.phsched; schedule(); });
   wireSchedPinch(document.querySelector('.daygrid-scroll'));
-  const applyColW = w => {
-    const dg = document.querySelector('.daygrid');
-    if (w) { localStorage[SCHED_COLW_KEY] = String(w); dg?.style.setProperty('--col-w', w + 'px'); }
-    else { localStorage.removeItem(SCHED_COLW_KEY); dg?.style.removeProperty('--col-w'); }
-  };
-  $('#colw-dec')?.addEventListener('click', () => { const cur = savedColWidth() || Math.round(document.querySelector('.daygrid-tech')?.getBoundingClientRect().width || 180); applyColW(Math.max(130, cur - 24)); });
-  $('#colw-inc')?.addEventListener('click', () => { const cur = savedColWidth() || Math.round(document.querySelector('.daygrid-tech')?.getBoundingClientRect().width || 180); applyColW(Math.min(280, cur + 24)); });
-  $('#colw-fit')?.addEventListener('click', () => applyColW(0));
   $('#sched-filter').onclick = e => {
     const pop = $('#filter-pop');
     const open = pop.hidden;
@@ -1923,7 +1899,6 @@ async function schedule() {
   };
   $('#hide-done')?.addEventListener('change', e => { localStorage[SCHED_HIDE_DONE] = e.target.checked ? '1' : ''; schedule(); });
   document.querySelectorAll('.seg-btn[data-mode]').forEach(b => b.onclick = () => { localStorage[SCHED_MODE_KEY] = b.dataset.mode; schedule(); });
-  document.querySelectorAll('.seg-btn[data-layout]').forEach(b => b.onclick = () => { localStorage[schedLayoutKey()] = b.dataset.layout; if (isPhone()) localStorage[PHONE_SCHED_KEY] = 'board'; else localStorage[SCHED_LIST_KEY] = ''; schedule(); });
   $('#my-tech')?.addEventListener('change', e => { localStorage[MY_TECH_KEY] = e.target.value; schedule(); });
   document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { localStorage[MY_TECH_KEY] = b.dataset.pick; schedule(); });
   bindApprovals();
@@ -1995,7 +1970,7 @@ async function jobsPage() {
   if (!setApp(`<div class="row"><h1>Jobs</h1><span class="sp"></span><a class="btn red big" href="#/jobs/new">+ New request</a></div>
     <div class="row" style="margin-bottom:12px">${[['open', 'Open'], ['closed', 'Closed/Complete'], ...(ME.role === 'admin' ? [['unbilled', 'Completed, not invoiced']] : []), ['all', 'All']].map(([k, t]) => `<a data-jobs-tab="${k}" data-jobs-label="${esc(t)}" class="qchip ${f === k ? 'on' : ''}" href="#/jobs?f=${k}&q=${encodeURIComponent(q)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}">${t}${fc('status', k)}</a>`).join('')}<span class="sp"></span>
       <label class="lc-field"><select id="jobs-label-filter" aria-label="Filter by job type"><option value="">All job types${fc('labels', '')}</option>${TYPE_CATALOG_UI.filter(([k]) => k !== 'oncall').map(([, , lab]) => '<option value="' + esc(lab) + '"' + (lab === jobLabelFilter ? ' selected' : '') + '>' + esc(lab) + fc('labels', lab) + '</option>').join('')}</select></label>
-      <form id="jq" class="row cust-search"><input name="q" value="${esc(q)}" placeholder="Customer, address or job #"><button class="btn">Search</button></form><button class="btn ghost sm" id="jobs-counts" type="button">Show filter counts</button></div>
+      <form id="jq" class="row cust-search"><input name="q" value="${esc(q)}" placeholder="Customer, address or job #"><button class="btn">Search</button></form></div>
     ${lc.html(data.date_range)}${pager}
     <div class="card"><table class="sl"><tr><th>Job #</th><th>Type</th><th>Customer / job</th><th>Appointment</th><th>Tech</th><th>Status</th></tr>${rows.map(j => `<tr data-go="${j.id}" class="${jobTypeClass(j)}${!j.tech_id && j.scheduled_start ? ' unassigned' : ''}"><td data-label="Job #"><a class="jn" href="#/jobs/${j.id}">${j.job_no}</a></td><td data-label="Type">${typeLbl(j)}</td>
       <td data-label="Customer"><a href="#/jobs/${j.id}">${esc(j.customer)}</a><div class="small muted">${esc(j.summary)}</div>${j.unbilled_reason ? `<div class="small unbilled-tag">${j.unbilled_reason === 'zero_invoice' ? 'Only a $0 invoice' : 'No invoice'}</div>` : ''}</td><td data-label="Appointment">${j.scheduled_start ? j.scheduled_start.replace('T', ' ') : '<span class="muted">In queue</span>'}${j.work_date && ['work_asc', 'work_desc'].includes(lc.sort) ? '<div class="small muted">Work date: ' + esc(j.work_date) + '</div>' : ''}</td><td data-label="Tech" title="${esc(j.tech || '')}">${esc(j.tech ? shortTech({ name: j.tech, nickname: j.tech_nickname }) : '—')}</td><td data-label="Status">${pill(j.status)}</td></tr>`).join('') || '<tr><td colspan=6 class="muted">No jobs</td></tr>'}</table>
@@ -2003,21 +1978,6 @@ async function jobsPage() {
     </div>${data.pages > 1 ? pager : ''}`, _rt)) return;
   $('#jq').onsubmit = e => { e.preventDefault(); location.hash = `#/jobs?f=${f}&q=${encodeURIComponent(e.target.q.value)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}`; };
   $('#jobs-label-filter').onchange = e => { location.hash = changeHash({ label: e.target.value, page: '' }); };
-  $('#jobs-counts').onclick=async()=>{
-    const button=$('#jobs-counts');button.disabled=true;button.textContent='Counting…';
-    try{
-      const fp=new URLSearchParams(lp);fp.set('facets_only','1');
-      const result=await api('/jobs?'+fp.toString());
-      if(_rt!==ROUTE_GEN)return;
-      facets=result.facets;
-      document.querySelectorAll('[data-jobs-tab]').forEach(el=>{el.textContent=el.dataset.jobsLabel+fc('status',el.dataset.jobsTab);});
-      document.querySelectorAll('#jobs-label-filter option').forEach(o=>{o.textContent=o.textContent.replace(/\s*\(\d+\)$/,'')+fc('labels',o.value);});
-      if(facets?.date_ranges)document.querySelectorAll('[data-lc="jobs"] [data-lc-date] option').forEach(o=>{
-        const n=facets.date_ranges[o.value];if(n!=null)o.textContent=o.textContent.replace(/\s*\(\d+\)$/,'')+` (${n})`;
-      });
-      button.textContent='Counts shown';
-    }catch(e){if(_rt===ROUTE_GEN){toast(e.message);button.disabled=false;button.textContent='Show filter counts';}}
-  };
   lc.bind();
   document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
 }
@@ -2325,23 +2285,17 @@ async function callbacksPage() {
   const from = qs().get('from') || today.slice(0, 8) + '01';
   const to = qs().get('to') || today;
   const r = await api(`/reports/callbacks?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-  const lc = listControl({ key: 'callbacks', route, options: [
-    ['default', 'Default order'], ['tech', 'Tech A–Z', t => t.name], ['count_desc', 'Most callbacks', t => +t.count, 'desc'],
-    ['count_asc', 'Fewest callbacks', t => +t.count], ['jobs_desc', 'Most jobs', t => +t.jobs, 'desc']
-  ] });
-  const rows = lc.apply(r.by_tech || []);
+  const rows = [...(r.by_tech || [])].sort((a, b) => (+b.count || 0) - (+a.count || 0) || String(a.name || '').localeCompare(String(b.name || '')));
   if (!setApp(`<div class="row"><h1>Callback report</h1><span class="sp"></span><a class="btn ghost" href="#/settings">← Settings</a></div>
     <form id="cbr" class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <label>From <input type="date" name="from" value="${esc(r.from)}"></label>
       <label>To <input type="date" name="to" value="${esc(r.to)}"></label>
       <button class="btn">Update</button>
     </form>
-    ${lc.html()}
     <div class="card cb-report">
       <p><b>${r.total}</b> callback visit${r.total === 1 ? '' : 's'} · <b>${r.unassigned}</b> with no tech</p>
       ${rows.length ? `<table class="sl"><tr><th>Tech</th><th>Callbacks</th><th>Jobs</th></tr>${rows.map(t => `<tr><td data-label="Tech">${esc(t.name)}</td><td data-label="Callbacks">${t.count}</td><td data-label="Jobs">${t.jobs}</td></tr>`).join('')}</table>` : '<p class="muted">No callback visits in this range.</p>'}
     </div>`, _rt)) return;
-  lc.bind();
   $('#cbr').onsubmit = e => { e.preventDefault(); const f = formData(e.target); location.hash = `#/callbacks?from=${f.from}&to=${f.to}`; };
 }
 
@@ -2533,7 +2487,34 @@ function settingsPage() {
   const items = [['#/operations-modules', '⚙', 'Operations modules', 'Turn inventory tracking and smart dispatch on or off'], ['#/time', '⏱', 'Time clock', 'Hours, punches, shop geofence'], ['#/pricebook', '💲', 'Price book', 'Prices, SKUs, aliases, rules'], ['#/checklists', '✅', 'Checklists', 'Templates and when to suggest them'], ['#/automation', '📍', 'GPS tracking', 'Update job status when a truck arrives or leaves'], ['#/agents', '🤖', 'AI agents', 'Keys, scopes, signatures, audit log'],
     ['#/webhooks', '🔔', 'Webhooks', 'Tell other systems when things change'], ['#/quickbooks', '📒', 'Accounting', 'QuickBooks and other accounting file downloads'], ['#/payments', '💳', 'Payments', 'Send customers a card or wallet payment link'], ['#/email', '✉️', 'Email', 'Invoice email template for Present / send (opens your email app)'], ['#/chat', '💬', 'Chat', 'Office and tech messages'], ['#/agreements', '🔁', 'Maintenance agreements', 'Visits coming due'],
     ['#/colors', '🎨', 'Type colors', 'One color per type, used for jobs and visits (applies for everyone)'], ['#/tech-order', '⇅', 'Schedule tech order', 'The order of techs on the schedule (applies for everyone)'], ['#/on-call', '📟', 'On-call schedule', 'Who is on call each day: days, ranges, weekly rotation, swaps'], ['#/callbacks', '↩️', 'Callback report', 'Callback visits per tech over a date range'], ['#/activity', '📜', 'Activity log', 'Who changed what, across the shop'], ['#/users', '👥', 'Users & techs', 'Usernames, passwords, roles, skills, photos, who is on the schedule'], ['#/trucks', '🚚', 'Trucks', 'Names, Reveal vehicle numbers, who drives which'], ['#/money', '📊', 'Money', 'Invoiced, collected, who owes, sales tax, and spreadsheet downloads']];
-  if (!setApp(`<h1>Settings</h1>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>Sanitized data export</h2><p class="small muted">CSV and JSON records for review. Credentials and some linked records are omitted; this is not a complete recovery backup. Protect customer information.</p><button class="btn blue" id="dl-backup">Download export</button></div>` : ''}${ME?.role==='admin'?'<div class="card"><h2>Job access & permissions</h2><p class="small muted">Configure fields, note labels and team-wide job visibility.</p><button class="btn" id="access-settings">Customize access</button></div>':''}<div class="card layout-card"><h2>Display layout <span class="layout-pill">${activeLayout() === 'new' ? 'New' : 'Classic'}</span></h2><p class="small muted">Switch between the redesigned layout (New) and the classic v40.31.0 layout (Classic). All fixes and Access &amp; contacts work in both.</p>${ME?.role === 'admin' ? `<div class="row" style="margin-bottom:8px"><label>Company default <select id="ui-layout-company"><option value="new" ${companyLayout() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${companyLayout() === 'classic' ? 'selected' : ''}>Classic</option></select></label><button class="btn sm" id="ui-layout-save">Save default</button></div>` : ''}<div class="row"><label>This device <select id="ui-layout-device"><option value="" ${!userLayoutPref() ? 'selected' : ''}>Company default (${companyLayout() === 'new' ? 'New' : 'Classic'})</option><option value="new" ${userLayoutPref() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${userLayoutPref() === 'classic' ? 'selected' : ''}>Classic</option></select></label></div></div><div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
+  if (!setApp(`<h1>Settings</h1>
+  <label>Find a setting <input type="search" id="find-setting" placeholder="Search settings"></label>
+  <p id="no-settings" role="status" hidden>No matching settings</p>
+  <div class="card"><h2>Draft recovery</h2>
+  <label><input type="checkbox" id="trust-drafts" ${drafts.trusted() ? 'checked' : ''}> Keep new drafts when this browser closes</label>
+  <p>Use only on a private device. Drafts may contain customer information. Reopen the same form within 24 hours. Signing out or Clear drafts removes them in every open tab.</p>
+  <button type="button" class="btn ghost sm" id="clear-drafts-settings">Clear drafts on this device</button></div>
+  <div class="card"><h2>Schedule privacy</h2>
+  <label><input type="checkbox" id="show-codes" ${sessionStorage.showDispatchCodes === 'yes' ? 'checked' : ''}> Show access codes on schedule cards in this tab</label></div>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>Sanitized data export</h2><p class="small muted">CSV and JSON records for review. Credentials and some linked records are omitted; this is not a complete recovery backup. Protect customer information.</p><button class="btn blue" id="dl-backup">Download export</button></div>` : ''}${ME?.role==='admin'?'<div class="card"><h2>Job access & permissions</h2><p class="small muted">Configure fields, note labels and team-wide job visibility.</p><button class="btn" id="access-settings">Customize access</button></div>':''}<div class="card layout-card"><h2>Display layout <span class="layout-pill">${activeLayout() === 'new' ? 'New' : 'Classic'}</span></h2><p class="small muted">Switch between the redesigned layout (New) and the classic v40.31.0 layout (Classic). All fixes and Access &amp; contacts work in both.</p>${ME?.role === 'admin' ? `<div class="row" style="margin-bottom:8px"><label>Company default <select id="ui-layout-company"><option value="new" ${companyLayout() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${companyLayout() === 'classic' ? 'selected' : ''}>Classic</option></select></label><button class="btn sm" id="ui-layout-save">Save default</button></div>` : ''}<div class="row"><label>This device <select id="ui-layout-device"><option value="" ${!userLayoutPref() ? 'selected' : ''}>Company default (${companyLayout() === 'new' ? 'New' : 'Classic'})</option><option value="new" ${userLayoutPref() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${userLayoutPref() === 'classic' ? 'selected' : ''}>Classic</option></select></label></div></div><div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
+  const settings = [...document.querySelectorAll('#app > .card, #app .setcard')];
+  const backup = $('#app .backup-card');
+  if (backup) $('#app').append(backup);
+  $('#trust-drafts').onchange = e => {
+    const el = e.target;
+    if (!confirm('Changing this setting clears existing drafts. Continue?')) { el.checked = !el.checked; return; }
+    try { drafts.clear(); customerDraft = null; drafts.trust(el.checked); }
+    catch { el.checked = false; toast('Storage unavailable'); }
+  };
+  $('#clear-drafts-settings')?.addEventListener('click', () => {
+    if (!confirm('Clear drafts stored for you on this device?')) return;
+    drafts.clear(); customerDraft = null; toast('Drafts cleared');
+  });
+  $('#show-codes').onchange = e => sessionStorage.showDispatchCodes = e.target.checked ? 'yes' : 'no';
+  $('#find-setting').oninput = e => {
+    const query = e.target.value.trim().toLowerCase();
+    for (const card of settings) card.hidden = !card.textContent.toLowerCase().includes(query);
+    $('#no-settings').hidden = settings.some(card => !card.hidden);
+  };
   $('#access-settings')?.addEventListener('click',openAccessConfig);
   $('#ui-layout-save')?.addEventListener('click', async () => {
     const layout = $('#ui-layout-company').value;
@@ -2602,12 +2583,19 @@ function wireServiceAddressPicker(root) {
 async function fillServiceAddressPicker(customerId, preselect) {
   const host = $('#jf-loc');
   if (!host) return;
+  const ticket = host.ticket = {};
+  host.innerHTML = '<p>Loading addresses…</p>';
   if (!customerId) { host.innerHTML = serviceAddressPickerHtml(null); return; }
   try {
     const c = await api(`/customers/${customerId}`);
+    if (ticket !== host.ticket) return;
     host.innerHTML = serviceAddressPickerHtml(c, preselect);
     wireServiceAddressPicker(host);
-  } catch (e) { host.innerHTML = `<p class="small muted">${esc(e.message || 'Could not load addresses')}</p>`; }
+  } catch (e) {
+    if (ticket !== host.ticket) return;
+    host.innerHTML = '<p role="alert">Could not load addresses. <button class="btn" type="button">Retry</button></p>';
+    host.querySelector('button').onclick = () => fillServiceAddressPicker(customerId, preselect);
+  }
 }
 function jobLocationFields(b) {
   const pick = b.locpick || 'main';
@@ -2640,10 +2628,26 @@ async function newJob() {
     <label>Schedule now? Date<input type="date" name="date" value="${p.get('date') || ''}"></label><label>Start<input type="time" name="start"></label>
     <label>Tech<select name="tech_id"><option value="">Leave in Service Queue</option>${tl.map(t => `<option value="${t.id}" title="${esc(fullTechName(t))}">${esc(shortTech(t))}</option>`).join('')}</select></label></div></details>
     <div class="row" style="grid-column:1/-1"><button class="btn red big">Create request</button></div></form></div>`, _rt)) return;
+  const form = $('#jf'), cust = $('#jf-cust');
+  const record = drafts.draft('request:' + p.toString());
+  const saved = record.read();
+  if (saved && [...cust.options].some(o => o.value === saved.customer_id)) cust.value = saved.customer_id;
+  const remember = () => {
+    const data = formData(form);
+    delete data.access_code;
+    delete data.access_notes;
+    record.write(data);
+    $('#dup').replaceChildren();
+  };
+  form.addEventListener('input', remember);
+  form.addEventListener('change', remember);
   let lastBody = null;
   const send = async body => {
-    try { const j = await withDnsGuard(x => post('/jobs', x), body); location.hash = `#/jobs/${j.id}`; }
+    if (form.inert) return;
+    form.inert = true;
+    try { const j = await withDnsGuard(x => post('/jobs', x), body); record.remove(); if (form.isConnected) location.hash = `#/jobs/${j.id}`; }
     catch (er) {
+      if (!form.isConnected) return;
       if (er.data?.duplicate_warning) {
         const o = er.data.open_jobs;
         $('#dup').innerHTML = `<div class="dupwarn"><h2>⚠️ ${esc(er.message.split('. Open one')[0])}</h2>
@@ -2653,14 +2657,27 @@ async function newJob() {
         $('#dup-new').onclick = () => send({ ...lastBody, create_anyway: true });
         $('#dup').scrollIntoView({ behavior: 'smooth' });
       } else if (er.data?.exact_repeat) { $('#dup').innerHTML = `<div class="dupwarn"><h2>Already created</h2><p>${esc(er.message)}</p><a class="btn big" href="#/jobs/${er.data.job_id}">Open #${er.data.job_no}</a></div>`; }
-      else if (!er.handled) toast(er.message);
-    }
+      else if (!er.handled) {
+        $('#dup').innerHTML = `<p role="alert">${esc(er.message)}. Check Jobs before retrying.</p>`;
+        $('#dup').scrollIntoView();
+      }
+    } finally { form.inert = false; }
   };
-  const custSel = $('#jf-cust');
-  if (custSel) custSel.onchange = () => fillServiceAddressPicker(custSel.value);
-  await fillServiceAddressPicker(custSel && custSel.value, preLoc);
-  $('#jf').onsubmit = e => {
+  cust.onchange = () => { fillServiceAddressPicker(cust.value); remember(); };
+  form.onsubmit = e => e.preventDefault();
+  await fillServiceAddressPicker(cust.value, preLoc);
+  if (!form.isConnected) return;
+  if (saved && cust.value === saved.customer_id) {
+    for (const field of form.elements) if (field.name && Object.hasOwn(saved,field.name)) field.value = saved[field.name];
+    const box = form.querySelector('#jf-newloc');
+    if (box) box.style.display = form.elements.locpick?.value === 'new' ? '' : 'none';
+    $('#dup').innerHTML = '<p>Request draft restored. Check the address and re-enter access details. <button class="btn ghost" type="button">Discard</button></p>';
+    $('#dup button').onclick = () => { if (confirm('Discard this request draft?')) { record.remove(); route(); } };
+  }
+  form.onsubmit = e => {
     e.preventDefault(); const b = formData(e.target);
+    if (!b.locpick) { toast('Load and select a service address first.'); return; }
+    if (form.inert) return;
     const loc = jobLocationFields(b);
     if (!loc) return;
     const need = String(b.summary || '').trim();
@@ -2756,6 +2773,8 @@ async function jobDetail(id, screen) {
     <tr><th>Customer</th><td><a href="#/customers/${j.customer_id}">${esc(j.customer)}</a></td></tr>
     ${j.maintenance_plan ? '<tr><th>Maintenance plan</th><td>' + esc(j.maintenance_plan.label) + (j.maintenance_plan.date ? ' · ' + esc(j.maintenance_plan.date) : '') + (j.maintenance_plan.plan_status === 'cancelled' ? ' · Cancelled' : j.maintenance_plan.plan_status === 'expired' ? ' · Expired / history' : '') + '</td></tr>' : ''}
     <tr><th>Address</th><td>${esc(withUnit(j.address, j.unit))}${j.city ? ', ' + esc(j.city) : ''} ${routeBtn(j)}</td></tr>
+    <tr><th>Customer PO</th><td>${admin ? `<input id="job-po" value="${esc(j.customer_po || '')}" maxlength="80" placeholder="Customer PO #"> <button type="button" class="btn sm" id="job-po-save">Save PO</button>` : esc(j.customer_po || '—')}</td></tr>
+    ${(j.type === 'install' || String(j.label || '').toUpperCase() === 'INSTALL' || j.permit_number || j.permit_status) ? `<tr><th>Permit</th><td>${esc(j.permit_number || '—')}${j.permit_jurisdiction ? ' · ' + esc(j.permit_jurisdiction) : ''}${j.permit_status ? ' · ' + esc(j.permit_status.replace(/_/g, ' ')) : ''}${j.inspection_date ? ' · inspection ' + esc(j.inspection_date) : ''}</td></tr>` : ''}
     ${tenantRow(j)}
     <tr><th>Appointment</th><td>${j.scheduled_start ? `${j.scheduled_start.replace('T', ' ')}–${hm(j.scheduled_end)} (Arizona)` : '<i>Service request, not scheduled</i>'} · ${j.tech_id ? avatar({ id: j.tech_id, name: j.tech, nickname: j.tech_nickname, has_photo: j.tech_has_photo, photo_at: j.tech_photo_at }, 'sm') : ''}<span title="${esc(j.tech || '')}">${esc(j.tech ? shortTech({ name: j.tech, nickname: j.tech_nickname }) : 'unassigned')}</span></td></tr>
     <tr><th>Activity</th><td>${jobCountsHtml(j)}</td></tr>
@@ -2776,6 +2795,14 @@ async function jobDetail(id, screen) {
         <p class="small muted">Saves on this same job (no new record). Customer texts/emails stay off.</p>
       </form></details>` : ''}</div>
   ${visitsCard(j, admin, isTech)}
+  ${(admin && (j.type === 'install' || String(j.label || '').toUpperCase() === 'INSTALL' || j.permit_number || j.permit_status)) ? `<div class="card" id="job-permit-card"><h2>Installation permit</h2>
+    <form id="job-permit" class="f">
+      <label>Permit number<input name="permit_number" value="${esc(j.permit_number || '')}" maxlength="80"></label>
+      <label>Jurisdiction<input name="permit_jurisdiction" value="${esc(j.permit_jurisdiction || '')}" maxlength="80" placeholder="City or county"></label>
+      <label>Status<select name="permit_status"><option value="">—</option>${[['needed','Needed'],['applied','Applied'],['issued','Issued'],['inspection_scheduled','Inspection scheduled'],['passed','Passed'],['failed','Failed'],['closed','Closed']].map(([v,t]) => `<option value="${v}" ${j.permit_status === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Inspection date<input type="date" name="inspection_date" value="${esc(j.inspection_date || '')}"></label>
+      <div><button class="btn sm">Save permit</button></div>
+    </form></div>` : ''}
   <div class="card" id="job-address"><h2>Service address &amp; geofence</h2>
     <p>${esc(withUnit(j.address, j.unit) || 'No address on this job.')}${j.city ? ', ' + esc(j.city) : ''}</p>
     ${j.location_id ? geoPickerHtml({ id: 'job-pin', lat: j.lat, lng: j.lng, radius: (j.geofence && j.geofence.radius_m) || DEFAULT_GEO_R }) : '<p class="small muted">Add a service location on the customer record to drop a pin and set a geofence.</p>'}
@@ -2821,10 +2848,13 @@ async function jobDetail(id, screen) {
   $('#apj')?.addEventListener('click', async () => { await post(`/jobs/${id}/approve`); redo(); });
   $('#jst')?.addEventListener('change', async e => { await post(`/jobs/${id}/job-status`, { job_status: e.target.value }); toast('Saved'); });
   $('#cf')?.addEventListener('change', async e => { await patch(`/jobs/${id}`, { confirmed: e.target.checked ? 1 : 0 }); toast('Saved'); });
+  $('#job-po-save')?.addEventListener('click', async () => { try { await patch(`/jobs/${id}`, { customer_po: $('#job-po').value }); toast('PO saved'); redo(); } catch (er) { toast(er.message); } });
+  $('#job-permit')?.addEventListener('submit', async e => { e.preventDefault(); const f = e.target; try { await patch(`/jobs/${id}`, { permit_number: f.permit_number.value, permit_jurisdiction: f.permit_jurisdiction.value, permit_status: f.permit_status.value, inspection_date: f.inspection_date.value || null }); toast('Permit saved'); redo(); } catch (er) { toast(er.message); } });
   wireJobTypeSwitch(j, redo);
   $('#unsch')?.addEventListener('click', async () => { if (confirm('Put this job back in the Service Queue (unscheduled)?')) { try { await patch(`/jobs/${id}`, { scheduled_start: null, confirm_unschedule: true }); redo(); } catch (er) { toast(er.message); } } });
   $('#cform')?.addEventListener('submit', async e => { e.preventDefault(); await post(`/jobs/${id}/contacts`, formData(e.target)); redo(); });
   
+  bindDraftNote($('#nform'), `/jobs/${id}/notes`);
   $('#fform').onsubmit = async e => { e.preventDefault(); try { await post(`/jobs/${id}/flags`, formData(e.target)); redo(); } catch (er) { toast(er.message); } };
   document.querySelectorAll('[data-fl]').forEach(c => c.onchange = async () => { await patch(`/flags/${c.dataset.fl}`, { complete: c.checked }); toast('Saved'); });
   jobExtras(id).catch(e => console.error(e));
@@ -3008,24 +3038,38 @@ async function documents() {
   const _rt = ROUTE_GEN;
   const f = qs().get('f') || 'all', q = (qs().get('q') || '').trim();
   const groups = { all: ['All'], draft: ['Drafts'], open: ['Owed'], overdue: ['Overdue'], paid: ['Paid'], proposals: ['Proposals'] };
+  const aging = { overdue_1_30: '1–30 days', overdue_31_60: '31–60 days', overdue_61_90: '61–90 days', overdue_90_plus: '90+ days' };
   const lc = listControl({ key: 'invoices', route, paged: true, options: [
-    ['newest', 'Newest'], ['oldest', 'Oldest'], ['balance_desc', 'Balance high→low'], ['balance_asc', 'Balance low→high'],
+    ['newest', 'Newest'], ['oldest', 'Oldest'], ['overdue_desc', 'Most overdue first'], ['balance_desc', 'Balance high→low'], ['balance_asc', 'Balance low→high'],
     ['total_desc', 'Total high→low'], ['total_asc', 'Total low→high'], ['due_asc', 'Due date (soonest)'], ['due_desc', 'Due date (latest)'],
     ['customer', 'Customer A–Z'], ['customer_desc', 'Customer Z–A'], ['status', 'Status'], ['number', 'Invoice #'], ['number_desc', 'Invoice # (descending)'], ['tech', 'Assigned tech']
   ], date: { label: 'Invoice date' } });
-  const lp = lc.params({ list_view: 'invoices', list_filter: Object.prototype.hasOwnProperty.call(groups, f) ? f : 'all' });
+  const lp = lc.params({ list_view: 'invoices', list_filter: Object.prototype.hasOwnProperty.call(groups, f) || Object.prototype.hasOwnProperty.call(aging, f) ? f : 'all' });
   if (q) lp.set('q', q);
   const data = await api('/documents?' + lp.toString());
   const rows = data.items || [];
   const pager = lc.pager(data, 'documents');
-  if (!setApp(`<div class="row"><h1>Invoices</h1><span class="sp"></span>${ME.role === 'admin' ? '<a class="btn red big" href="#/jobs">Open a job to draft an invoice</a>' : ''}</div>
+  if (!setApp(`<div class="row"><h1>Invoices</h1><span class="sp"></span>${ME.role === 'admin' ? '<button class="btn red big" id="start-invoice">+ New invoice</button>' : ''}</div>
   <form class="row cust-search" id="dq-form" style="margin-bottom:8px"><input id="dq" type="search" placeholder="Search customer, invoice # or job #" value="${esc(q)}" style="flex:1"><button class="btn">Search</button>${q ? `<a class="btn ghost" href="#/documents?f=${esc(f)}">Clear</a>` : ''}</form>
-  <div class="row chips-wrap" style="margin-bottom:12px">${Object.entries(groups).map(([k, [t]]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/documents?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
+  <div class="row chips-wrap" style="margin-bottom:8px">${Object.entries(groups).map(([k, [t]]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/documents?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
+  <div class="row chips-wrap" style="margin-bottom:12px"><span class="small muted">Days past due</span>${Object.entries(aging).map(([k, t]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/documents?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
   ${lc.html(data.date_range)}<p class="small muted lc-summary">Filtered total: <b>${money(data.totals?.total)}</b> · Balance owed: <b>${money(data.totals?.balance)}</b></p>${pager}
   <div class="card"><table class="sl"><tr><th>Number</th><th>Customer</th><th>Job</th><th>Status</th><th>QuickBooks</th><th class="right">Total</th><th class="right">Balance</th></tr>
   ${rows.map(d => `<tr data-go="${d.id}"><td><a href="#/documents/${d.id}"><b>${d.number}</b></a> <span class="small muted">${d.kind === 'estimate' ? 'proposal' : 'invoice'}</span>${d.invoice_name ? `<div class="small"><b>${esc(d.invoice_name)}</b></div>` : ''}${d.wex_number ? `<div class="small muted">WEX ${esc(d.wex_number)}</div>` : ''}</td><td>${esc(d.customer)}${d.tech ? `<div class="small muted">Tech: ${esc(d.tech)}</div>` : ''}</td><td data-label="Job">${d.job_id ? jn({ id: d.job_id, job_no: d.job_no }) : '<span class="muted">—</span>'}</td><td><span class="pill d-${d.status}">${esc(d.display_status || d.status)}</span>${d.overdue ? ` <span class="pill d-overdue" title="Due ${esc(d.due_date)}">Overdue ${d.days_overdue}d</span>` : d.due_date && d.kind === 'invoice' && ['final', 'sent', 'partial'].includes(d.status) ? `<div class="small muted">Due ${esc(d.due_date)}</div>` : ''}</td><td class="small">${d.qb_id ? 'synced' : d.qb_exported_at ? 'exported' : ''}</td><td class="right"><b>${money(d.total ?? d.subtotal)}</b></td><td class="right">${d.kind === 'invoice' && !['draft', 'void'].includes(d.status) ? (d.balance > 0 ? `<b>${money(d.balance)}</b>` : '<span class="muted">—</span>') : ''}</td></tr>`).join('') || '<tr><td colspan=6 class="muted">Nothing here</td></tr>'}</table>
   <p class="small muted">Drafts are never exported to QuickBooks. No card processing here.</p></div>${data.pages > 1 ? pager : ''}`, _rt)) return;
   lc.bind();
+  $('#start-invoice')?.addEventListener('click', () => {
+    const dialog = dlgBox(`<h2>New invoice</h2><p>Choose a job, then select Invoice on the job page.</p>
+      <div class="row"><a class="btn" href="#/jobs?f=unbilled">Completed, not invoiced</a>
+      <a class="btn ghost" href="#/jobs?f=all">Find any job</a>
+      <a class="btn ghost" href="#/jobs/new">Create a job</a></div>`);
+    dialog.querySelectorAll('a').forEach(a => a.onclick = e => {
+      e.preventDefault();
+      dialog.close({ fromRoute: true });
+      location.replace(a.href);
+    });
+    dialog.querySelector('a').focus();
+  });
   $('#dq-form').onsubmit = e => { e.preventDefault(); location.hash = changeHash({ f, q: $('#dq').value.trim(), page: '' }); };
   document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = `#/documents/${r.dataset.go}`; });
 }
@@ -3085,7 +3129,7 @@ async function docView(id) {
   <div class="doc"><div class="hd"><div><img src="${BASE}/${BRAND.logo}" alt="${esc(BRAND.companyName)}"><div class="small">${esc(BRAND.companyName)}${BRAND.contactLine ? " · " + esc(BRAND.contactLine) : ""}</div></div>
     <div class="right"><div style="font-size:24px;font-weight:800;text-transform:uppercase">${d.kind === 'estimate' ? 'Proposal' : 'Invoice'}</div><div><b>${esc(d.number)}</b></div>${d.wex_number ? `<div class="small muted">WEX ${esc(d.wex_number)}</div>` : ''}<div class="small muted">${fmtAt(d.created_at)}</div><div class="small"><b>${esc(d.display_status)}</b></div>
       ${d.source_document ? `<div class="small muted noprint">From <a href="#/documents/${d.source_document.id}">${esc(d.source_document.number)}</a></div>` : ''}${(d.converted_to || []).map(x => `<div class="small muted noprint">Converted to <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join('')}</div></div>
-    <div class="row billrow" style="align-items:flex-start;margin-bottom:16px"><div><div class="small muted">Bill to</div><b>${esc(d.customer)}</b><div>${esc(withUnit(d.address, d.unit))}${d.city ? ', ' + esc(d.city) : ''} ${esc(d.state || '')} ${esc(d.zip || '')}</div><div>${esc(d.customer_phone || '')}</div></div><span class="sp"></span>
+    <div class="row billrow" style="align-items:flex-start;margin-bottom:16px"><div><div class="small muted">Bill to</div><b>${esc(d.customer)}</b><div>${esc(withUnit(d.address, d.unit))}${d.city ? ', ' + esc(d.city) : ''} ${esc(d.state || '')} ${esc(d.zip || '')}</div><div>${esc(d.customer_phone || '')}</div>${d.invoice_name ? `<div><b>${esc(d.invoice_name)}</b></div>` : ''}${d.customer_po ? `<div class="small">PO ${esc(d.customer_po)}</div>` : ''}</div><span class="sp"></span>
       ${d.job_id ? `<div class="jobref"><div class="small muted">Job</div>${jn({ id: d.job_id, job_no: d.job_no })} <span>${esc(d.job_summary || '')}</span></div>` : ''}</div>
     <div class="lines">
       ${draft ? `<div class="lines-bar noprint"><b>Line items</b><span class="sp"></span><button type="button" class="pbm-plus" data-addopen aria-label="Add items" title="Add items">${ico('plus', 26)}</button></div>` : ''}
@@ -3111,13 +3155,13 @@ async function docView(id) {
   const liveDoc = () => ({ tax_rate: +($('#tax')?.value ?? d.tax_rate), tax_exempt: $('#taxex')?.checked ? 1 : 0, discount_type: $('#dt')?.value || d.discount_type, discount_value: +($('#dv')?.value || d.discount_value || 0), pay_method: $('#pm')?.value || d.pay_method });
   const refreshLive = () => {
     document.querySelectorAll('.linecard[data-line]').forEach(card => {
-      const qty = +card.querySelector('[data-lq]')?.value || 0, price = +card.querySelector('[data-lp]')?.value || +card.dataset.price || 0;
+      const qty = +card.querySelector('[data-lq]')?.value || 0, price = Number(card.querySelector('[data-lp]')?.value ?? card.dataset.price ?? 0);
       const el = card.querySelector('.lc-amt');
       if (el) el.textContent = money(Math.round(qty * price * 100 + 1e-7) / 100);
     });
     const tot = computeClientTotals([...document.querySelectorAll('.linecard[data-line]')].map(card => ({
       qty: +card.querySelector('[data-lq]')?.value || 0,
-      unit_price: +card.querySelector('[data-lp]')?.value || +card.dataset.price || 0,
+      unit_price: Number(card.querySelector('[data-lp]')?.value ?? card.dataset.price ?? 0),
       taxable: card.dataset.taxable === undefined ? 1 : +card.dataset.taxable
     })), liveDoc(), cardPct, t.paid || 0);
     const wrap = $('#inv-tot');
@@ -3131,7 +3175,9 @@ async function docView(id) {
   // v40.8.1: red + opens a multi-select sheet over the price book; "Add N items" posts each pick through the same /documents/:id/lines path as before
   const openAddSheet = () => {
     if (document.querySelector('.pbm-back')) return;
-    const sel = new Map();      // key -> { key, qty, pb?:item, custom?:{description,unit_price,receipt_cost} }
+    const picks = drafts.draft('items:' + id);
+    const prior = picks.read();
+    const sel = new Map(prior || []);      // key -> { key, qty, pb?:item, custom?:{description,unit_price,receipt_cost} }
     let seq = 0, hits = [], busy = false, added = 0, trayOpen = false;
     const back = document.createElement('div');
     back.className = 'dlg-back pbm-back'; back.setAttribute('role', 'dialog'); back.setAttribute('aria-modal', 'true'); back.setAttribute('aria-label', 'Add items');
@@ -3172,7 +3218,9 @@ async function docView(id) {
           <span class="pbm-rt"><span class="pb-hit-price">${unitLbl(p)}</span>${on ? stepper(k, on.qty) : ''}</span></div>`;
       }).join('');
     };
+    const storePicks = () => picks.write(sel.size ? [...sel].map(([k, it]) => [k, { key: it.key, qty: it.qty, pb: it.pb ? { id: it.pb.id, name: it.pb.name, sku: it.pb.sku, kind: it.pb.kind, unit: it.pb.unit, taxable: it.pb.taxable, regular_price: it.pb.regular_price } : undefined, custom: it.custom ? { description: it.custom.description, unit_price: it.custom.unit_price } : undefined }]) : null);
     const paintTray = () => {
+      storePicks();
       const n = sel.size;
       const addBtn = $b('#pbm-add');
       if (addBtn) { addBtn.disabled = !n || busy; addBtn.textContent = busy ? 'Adding…' : n ? `Add ${n} item${n === 1 ? '' : 's'}` : 'Add items'; }
@@ -3197,7 +3245,7 @@ async function docView(id) {
     const toggleHit = id => {
       const p = hits.find(x => +x.id === +id); if (!p) return;
       const k = pbKey(p);
-      if (sel.has(k)) sel.delete(k); else sel.set(k, { key: k, qty: 1, pb: p });
+      if (sel.has(k)) sel.delete(k); else sel.set(k, { key: k, qty: 1, pb: { id: p.id, name: p.name, sku: p.sku, kind: p.kind, unit: p.unit, taxable: p.taxable, regular_price: p.regular_price } });
       paintAll();
     };
     // taps on results (toggle) and steppers
@@ -3243,7 +3291,7 @@ async function docView(id) {
     });
     // closing
     let routed = false;
-    const finish = () => back.close();
+    const finish = () => { picks.remove(); back.close(); };
     const foot = $b('.pbm-foot'), footHtml = foot.innerHTML;
     const askClose = () => {
       if (busy) return;
@@ -3274,33 +3322,76 @@ async function docView(id) {
           const doc = await post(`/documents/${id}/lines`, body);
           const line = (doc.lines || []).slice(-1)[0];
           if (line) { lastId = line.id; if (!(+line.unit_price) && !firstZero) firstZero = line.id; }
-          sel.delete(it.key); added++;
+          sel.delete(it.key); storePicks(); added++;
         } catch (er) { fail = `Couldn’t add “${it.pb ? it.pb.name : it.custom.description}”: ${er.message}`; break; }
       }
       busy = false;
-      if (fail) { paintAll(); toast(added ? `Added ${added}. ${fail}` : fail); return; }
+      if (fail) {
+        paintAll();
+        const error = document.createElement('p');
+        error.role = 'alert';
+        error.textContent = fail + ' Check saved lines before retrying.';
+        tray.prepend(error);
+        return;
+      }
       if (firstZero) sessionStorage.fsmFocusPrice = firstZero; else if (lastId) sessionStorage.fsmFocusLine = lastId;
       toast(`Added ${added} item${added === 1 ? '' : 's'}${firstZero ? ' — enter the price on the new $0 line' : ''}`);
       back.close();
     };
     bindFoot(); paintAll(); fill(); qIn.focus();
+    if (prior?.length) toast('Selection restored. Check for already saved lines.');
   };
   document.querySelectorAll('[data-addopen]').forEach(b => b.addEventListener('click', openAddSheet));
 
-  const finalizeInv = async () => { if (confirm('Finalize this invoice? It becomes exportable to QuickBooks.')) { await post(`/documents/${id}/finalize`); route(); } };
+  const pendingLines = new Set();
+  const lineEdits = drafts.draft('line-edits:' + id);
+  const edited = lineEdits.read() || {};
+  function persistLines() {
+    lineEdits.write(Object.keys(edited).length ? edited : null);
+  }
+  const progress = drafts.draft('terms:' + id);
+  const progressButton = $('#taxs');
+  const terms = ['tax','taxex','dt','dv','pm'].map(k => $('#' + k)).filter(Boolean);
+  const notice = document.createElement('p');
+  notice.role = 'status';
+  notice.hidden = true;
+  progressButton?.after(notice);
+  const report = message => { notice.hidden = false; notice.textContent = message; };
+  if (progressButton) {
+    const restored = progress.read();
+    if (restored) {
+      for (const el of terms) if (Object.hasOwn(restored,el.id)) {
+        if (el.type === 'checkbox') el.checked = restored[el.id];
+        else el.value = restored[el.id];
+      }
+      if ($('#taxex')) $('#tax').disabled = $('#taxex').checked;
+      report('Unsaved settings restored. Review and save progress before finalizing.');
+    }
+    for (const field of terms) field.addEventListener('input', () => {
+      progress.write(Object.fromEntries(terms.map(el => [el.id,el.type === 'checkbox' ? el.checked : el.value])));
+      report('Unsaved changes');
+    });
+  }
+  const finalizeInv = async () => {
+    if (pendingLines.size || (progressButton && progress.read())) {
+      toast('Save outstanding edits before finalizing.');
+      return;
+    }
+    if (confirm('Finalize this invoice? It becomes exportable to QuickBooks.')) { await post(`/documents/${id}/finalize`); route(); } };
   $('#fin')?.addEventListener('click', finalizeInv);
   const bindStick = () => {
     $('#fin-phone')?.addEventListener('click', async () => {
       if (draft && admin) return finalizeInv();
-      if (draft) { $('#taxs')?.click(); toast('Saved progress'); }
+      if (draft) { $('#taxs')?.click(); return; }
       if (canSign && !canPresent) return openSignaturePad(d, () => { bustSchedCache(); route(); });
       if (canPresent) return presentEmailSheet(d);
     });
   };
   bindStick();
+  if (progressButton && progress.read()) refreshLive();
   $('#del-doc')?.addEventListener('click', async () => {
     if (!await sureDialog({ title: `Delete this ${noun} draft?`, message: `${d.number} will be permanently removed with its lines. This cannot be undone. Finalized, presented or paid ${noun}s can only be voided.`, ok: 'Delete draft' })) return;
-    try { await del(`/documents/${id}`); toast(`Draft ${noun} deleted`); bustSchedCache(); location.hash = d.job_id ? `#/jobs/${d.job_id}` : '#/documents'; }
+    try { await del(`/documents/${id}`); progress.remove(); lineEdits.remove(); drafts.draft('items:' + id).remove(); toast(`Draft ${noun} deleted`); bustSchedCache(); location.hash = d.job_id ? `#/jobs/${d.job_id}` : '#/documents'; }
     catch (er) { toast(er.message); }
   });
   // steppers: change qty then fire the same input/change path as typing
@@ -3325,7 +3416,28 @@ async function docView(id) {
     if (!amt) return;
     try { const r = await post(`/payments/${b.dataset.refund}/refund`, { amount: +amt, record_only: !viaApi }); toast(r.result === 'pending' ? r.detail : 'Refund recorded'); route(); } catch (er) { toast(er.message); }
   });
-  $('#payf')?.addEventListener('submit', async e => { e.preventDefault(); const b = formData(e.target); try { await post(`/documents/${id}/payments`, { ...b, amount: +b.amount }); toast('Payment recorded'); route(); } catch (er) { toast(er.message); } });
+  $('#payf')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.target;
+    if (form.inert) return;
+    const b = formData(form);
+    form.inert = true;
+    try {
+      const payKeyName = 'fsm-paykey:' + id;
+      let payKey = '';
+      try { payKey = localStorage.getItem(payKeyName) || sessionStorage.getItem(payKeyName) || ''; } catch {}
+      if (!payKey) { payKey = crypto.randomUUID(); try { localStorage.setItem(payKeyName, payKey); sessionStorage.setItem(payKeyName, payKey); } catch {} }
+      await api(`/documents/${id}/payments`, { method: 'POST', headers: { 'Idempotency-Key': payKey }, body: { ...b, amount: +b.amount, idempotency_key: payKey } });
+      try { localStorage.removeItem(payKeyName); sessionStorage.removeItem(payKeyName); } catch {}
+      toast('Payment recorded');
+      if (form.isConnected) route();
+    } catch (error) {
+      const warning = document.createElement('p');
+      warning.role = 'alert';
+      warning.textContent = error.message + '. Reload and check payment history before trying again.';
+      form.after(warning);
+    }
+  });
   document.querySelectorAll('[data-lockwhy]').forEach(b => b.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); if (b.dataset.lockwhy) toast(b.dataset.lockwhy); });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!await sureDialog({ message: 'This will remove this line item.', ok: 'Delete line' })) return; try { await api(`/documents/${id}/lines/${b.dataset.del}`, { method: 'DELETE' }); route(); } catch (er) { toast(er.message); } });
   $('#taxex')?.addEventListener('change', () => { const on = $('#taxex').checked; if ($('#tax')) $('#tax').disabled = on; refreshLive(); });
@@ -3334,18 +3446,57 @@ async function docView(id) {
     if (!lid) return;
     const key = inp.dataset.lq ? 'qty' : 'unit_price';
     const val = +inp.value;
-    if (inp._saved === val) return;
-    inp._saved = val;
-    try { await patch(`/documents/${id}/lines/${lid}`, { [key]: val }); refreshLive(); }
-    catch (er) { delete inp._saved; toast(er.message); route(); }
+    if (inp._saved === val && !pendingLines.has(inp)) return;
+    if (inp._saving) return;
+    inp._saving = true;
+    pendingLines.add(inp);
+    const retry = inp._retry ||= document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn ghost';
+    retry.onclick = () => saveLineVal(inp);
+    try {
+      await patch(`/documents/${id}/lines/${lid}`, { [key]: val });
+      inp._saved = val;
+      if (+inp.value === val) {
+        delete edited[lid + ':' + key];
+        persistLines();
+      }
+      retry.remove();
+      pendingLines.delete(inp);
+      if (inp.isConnected) refreshLive();
+    } catch (er) {
+      retry.textContent = er.message + ' · Retry';
+      inp.after(retry);
+      return;
+    } finally { inp._saving = false; }
+    if (+inp.value !== val && inp.isConnected) return saveLineVal(inp);
   };
   document.querySelectorAll('[data-lq],[data-lp]').forEach(inp => {
     inp._saved = +inp.value;
-    inp.addEventListener('input', refreshLive);
+    const lineKey = inp.dataset.lq ? inp.dataset.lq + ':qty' : inp.dataset.lp + ':unit_price';
+    if (Object.hasOwn(edited,lineKey)) {
+      if (+edited[lineKey] !== inp._saved) {
+        inp.value = edited[lineKey];
+        pendingLines.add(inp);
+        const restore = document.createElement('button');
+        restore.className = 'btn ghost';
+        restore.type = 'button';
+        restore.textContent = 'Save recovered edit';
+        restore.onclick = () => saveLineVal(inp);
+        inp._retry = restore;
+        inp.after(restore);
+      } else { delete edited[lineKey]; persistLines(); }
+    }
+    inp.addEventListener('input', () => {
+      edited[lineKey] = inp.value;
+      persistLines();
+      refreshLive();
+    });
     inp.addEventListener('change', () => saveLineVal(inp));
     inp.addEventListener('blur', () => saveLineVal(inp));
     inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); } });
   });
+  if (pendingLines.size) refreshLive();
   $('#tax,#dt,#dv,#pm') && ['tax', 'dt', 'dv', 'pm'].forEach(k => $('#' + k)?.addEventListener('input', refreshLive));
   $('#pm')?.addEventListener('change', refreshLive);
   const syncLfMarkup = () => {
@@ -3383,7 +3534,21 @@ async function docView(id) {
       try { await patch(`/documents/${id}/lines/${lid}`, { use_markup: 1, receipt_cost: paid }); route(); } catch (er) { toast(er.message); }
     });
   });
-  $('#taxs')?.addEventListener('click', async () => { try { await patch(`/documents/${id}`, { tax_rate: +$('#tax').value, tax_exempt: $('#taxex')?.checked ? 1 : 0, discount_type: $('#dt').value, discount_value: +($('#dv').value || 0), ...($('#pm').value ? { pay_method: $('#pm').value } : {}) }); toast('Progress saved'); route(); } catch (er) { toast(er.message); } });
+  progressButton?.addEventListener('click', async () => {
+    if (pendingLines.size) return report('Finish saving line edits first.');
+    progressButton.disabled = true;
+    const state = progress.read();
+    try {
+      await patch(`/documents/${id}`, { tax_rate: +$('#tax').value, tax_exempt: $('#taxex')?.checked ? 1 : 0,
+        discount_type: $('#dt').value, discount_value: +($('#dv').value || 0), ...($('#pm').value ? { pay_method: $('#pm').value } : {}) });
+      if (progress.read() === state) {
+        progress.remove();
+        toast('Progress saved');
+        if (progressButton.isConnected) route();
+      }
+    } catch (er) { report(er.message + '. Retry with Save Progress.'); }
+    finally { progressButton.disabled = false; }
+  });
   if (qs().get('pay')) requestAnimationFrame(() => $('#job-pay')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   const focusId = sessionStorage.fsmFocusPrice || sessionStorage.fsmFocusLine;
   const focusPrice = !!sessionStorage.fsmFocusPrice;
@@ -3401,22 +3566,6 @@ async function docView(id) {
   }
 }
 
-// ---------------- Price book ----------------
-async function priceBook() {
-  const _rt = ROUTE_GEN;
-  const q = qs().get('q') || '', rows = await api(`/price-book?q=${encodeURIComponent(q)}`), rules = await api('/price-rules'), admin = ME.role === 'admin';
-  const cell = (p, f, extra = '') => admin ? ipv(`/price-book/${p.id}`, f, p[f], extra) : esc(p[f] ?? '');
-  if (!setApp(`<div class="row"><h1>Price book</h1><span class="sp"></span><form id="pq" class="row"><input name="q" value="${esc(q)}" placeholder="Search name, SKU, alias (try: ser)"><button class="btn sm">Search</button></form></div>
-  <div class="grid g2"><div class="card"><table class="sl"><tr><th>Item</th><th>SKU</th><th>Category</th><th>Unit</th><th class="right">Cost</th><th class="right">Regular</th><th class="right">Plan/cash</th><th>Tax</th></tr>${rows.map(p => `<tr><td data-label="Item"><b>${cell(p, 'name')}</b><div class="small">${cell(p, 'description', 'placeholder="description"')}</div><div class="small muted">${esc(p.kind)}${p.labor_tier ? ' · ' + p.labor_tier : ''}${p.rule ? ' · ' + p.rule.replace(/_/g, ' ') : ''}${p.wex_id ? ' · WEX ' + esc(p.wex_id) : ''}${p.aliases ? ' · aka ' + esc(p.aliases) : ''}</div></td><td data-label="SKU" class="mono">${cell(p, 'sku', 'size="8"')}</td><td data-label="Category" class="small">${cell(p, 'category', 'size="8"')}</td><td data-label="Unit" class="small">${cell(p, 'unit', 'size="5"')}</td>
-    <td data-label="Cost" class="right">${admin ? ipv(`/price-book/${p.id}`, 'cost', p.cost, 'type="number" step="0.01" size="6" style="width:80px"') : (p.cost == null ? '' : money(p.cost))}</td>
-    <td data-label="Regular" class="right">${p.kind === 'part' && p.regular_price == null ? '<span class="muted">$0, type it</span>' : admin ? ipv(`/price-book/${p.id}`, 'regular_price', p.regular_price, 'type="number" step="0.01" style="width:90px" placeholder="not set"') : p.regular_price == null ? '<span class="nophone">not set</span>' : money(p.regular_price)}</td>
-    <td data-label="Plan/cash" class="right">${p.lower_price == null ? '' : money(p.lower_price)}</td><td data-label="Tax">${admin ? `<input type="checkbox" class="ip" data-patch="/price-book/${p.id}" data-f="taxable" ${p.taxable === 0 ? '' : 'checked'}>` : (p.taxable === 0 ? 'no' : 'yes')}</td></tr>`).join('')}</table>
-  ${admin ? `<details style="margin-top:10px"><summary class="btn ghost sm">+ Add price book item</summary><form class="f" id="pbf" style="margin-top:8px"><label>Name<input name="name" required></label><label>SKU<input name="sku"></label><label>Description<input name="description"></label><label>Category<input name="category"></label><label>Unit<input name="unit" placeholder="ea, hr, visit"></label><label>Type<select name="kind"><option>service</option><option>part</option></select></label><label>Price<input name="regular_price" type="number" step="0.01"></label><label>Cost<input name="cost" type="number" step="0.01"></label><label class="inl"><input type="checkbox" name="taxable" checked> Taxable</label><div><button class="btn red">Add item</button></div></form></details>` : ''}</div>
-  <div class="card"><h2>Rules in the model</h2><p>Default is the <b>regular</b> price. Lower price (~${rules.lower_price_pct}% less): ${rules.lower_price_applies_to.join(' and ')} only. Checks pay regular. Cards add ${rules.card_surcharge_pct}%.</p><p>${esc(rules.labor_tiers)}</p><p><b>Parts:</b> ${esc(rules.part_markup.rule)}</p><p>${esc(rules.unclear_item)}</p><p class="small muted">Price book items can be imported from WEX (<span class="mono">price_book</span> in <span class="mono">POST /import/wex</span>). Picking an item on an invoice or proposal fills its name, description and price.</p></div></div>`, _rt)) return;
-  $('#pq').onsubmit = e => { e.preventDefault(); location.hash = `#/pricebook?q=${encodeURIComponent(e.target.q.value)}`; };
-  bindInline(document, route);
-  $('#pbf')?.addEventListener('submit', async e => { e.preventDefault(); const b = formData(e.target); b.taxable = !!e.target.taxable.checked; for (const k of ['regular_price', 'cost']) if (b[k] === '') delete b[k]; else b[k] = +b[k]; try { await post('/price-book', b); toast('Added'); route(); } catch (er) { toast(er.message); } });
-}
 
 // ---------------- Chat (bot-safe compose) ----------------
 async function chat() {
@@ -3559,9 +3708,8 @@ async function paymentsPage() {
     ['customer', 'Customer A–Z'], ['method', 'Payment method'], ['invoice', 'Invoice #'], ['status', 'Status']
   ], date: { label: 'Payment date' } });
   const actLc = listControl({ key: 'payment-activity', route, paged: true, pageParam: 'apage', limitParam: 'alimit', options: [
-    ['newest', 'Newest'], ['oldest', 'Oldest'], ['amount_desc', 'Amount high→low'], ['amount_asc', 'Amount low→high'],
-    ['provider', 'Provider A–Z'], ['status', 'Status / activity']
-  ], date: { label: 'Activity date' } });
+    ['newest', 'Newest']
+  ], hideSort: true, date: { label: 'Activity date' } });
   const payQ = (qs().get('pq') || '').trim();
   const payParams = payLc.params();
   if (payQ) payParams.set('q', payQ);
@@ -3780,7 +3928,7 @@ async function customers() {
     ['name', 'Name A–Z'], ['name_desc', 'Name Z–A'], ['newest', 'Newest'], ['oldest', 'Oldest'],
     ['balance_desc', 'Balance high→low'], ['balance_asc', 'Balance low→high'], ['billed_desc', 'Total billed high→low'],
     ['billed_asc', 'Total billed low→high'], ['jobs_desc', 'Open jobs (most first)'], ['city', 'City A–Z'], ['type', 'Customer type']
-  ], date: { label: 'Customer added' } });
+  ] });
   for (const [k, v] of lc.params()) params.set(k, v);
   const data = await api('/customers?' + params.toString());
   const rows = Array.isArray(data) ? data : (data.items || []);
@@ -3793,7 +3941,6 @@ async function customers() {
   const from = rows.length ? offset + 1 : 0, to = offset + rows.length;
   const scope = [q ? `matching “${esc(q)}”` : '', letter ? `starting with ${letter === '#' ? 'a number or symbol' : letter}` : ''].filter(Boolean).join(', ');
   const rangeText = total ? `Showing ${fmtN(from)}–${fmtN(to)} of ${fmtN(total)} customer${total === 1 ? '' : 's'}${scope ? ' ' + scope : ''}` : `No customers${scope ? ' ' + scope : ' found'}`;
-  const az = [['', 'All'], ...CUST_LETTERS.map(l => [l, l])].map(([l, t]) => `<a href="${custHash({ q, letter: l, page: 1, limit })}" class="${l === letter ? 'on' : ''}"${l === letter ? ' aria-current="page"' : ''} aria-label="${l ? (l === '#' ? 'Names starting with a number or symbol' : 'Names starting with ' + l) : 'All customers'}">${t}</a>`).join('');
   const prevOff = page <= 1, nextOff = page >= pages;
   const pager = `<div class="cust-pager" role="navigation" aria-label="Customer pages">
     <span class="cust-range">${rangeText}</span><span class="sp"></span>
@@ -3808,8 +3955,7 @@ async function customers() {
   const lifeLine = c => `Lifetime: ${c.total_jobs || 0} jobs · ${c.total_invoices || 0} invoices · ${money(c.total_billed || 0)} billed`;
   if (!setApp(`<div class="row"><h1>Customers</h1><span class="sp"></span><a class="btn red big" href="#/customers/new">+ New customer</a></div>
   <form id="cs" class="row cust-search" style="margin-bottom:12px"><input name="q" type="search" value="${esc(q)}" placeholder="Search name, phone, address, equipment serial, tag…" autocomplete="off" autofocus><button class="btn">Search</button>${q || letter ? `<a class="btn ghost cust-clear" href="#/customers${limit !== 50 ? '?limit=' + limit : ''}">Clear</a>` : ''}</form>
-  ${lc.html(data.date_range)}
-  <nav class="cust-az" aria-label="Jump to customers by first letter">${az}</nav>
+  ${lc.html()}
   ${pager}
   <div class="card"><table class="sl cust-list"><tr><th>Customer</th><th>Phone</th><th>Address</th>
     <th class="cust-m right">Jobs</th><th class="cust-m right">Proposals</th><th class="cust-m right">Invoices</th><th class="cust-m right">Balance</th>
@@ -3842,12 +3988,20 @@ async function customers() {
   // On phones the A-Z bar scrolls sideways; keep the chosen letter in view.
   const azOn = document.querySelector('.cust-az a.on'); if (azOn && letter) azOn.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
+// Customer drafts are stored by the recovery helper and restored on return.
+let customerDraft;
+window.addEventListener('beforeunload', e => {
+  if (customerDraft) { e.preventDefault(); e.returnValue = true; }
+});
 async function newCustomer() {
   const _rt = ROUTE_GEN;
-  if (!setApp(`<h1>New customer</h1><div class="card"><form class="f" id="cf">
+  if (!setApp(`<h1>New customer</h1>
+  <div id="draft-info" class="row" hidden><span>Draft in progress</span>
+  <button type="button" class="btn ghost" id="discard-customer">Discard draft</button></div>
+  <p role="alert" tabindex="-1" id="customer-error" hidden></p><div class="card"><form class="f" id="cf">
     <label>Name<input name="name" required autocomplete="name"></label><label>Type<select name="customer_type">${optList(CTYPE, 'residential')}</select></label>
     <label>Phone<input name="phone" type="tel" autocomplete="tel" inputmode="tel"></label><label>Email<input name="email" type="email" autocomplete="email"></label>
-    <label>Pays by<select name="preferred_payment">${optList(PAYL, '', 'Not sure')}</select></label>
+    <label>Payment method<select name="preferred_payment">${optList(PAYL, '', 'Not sure')}</select></label>
     <div class="addr-block" style="grid-column:1/-1">
       <h2 class="addr-h">Billing address</h2>
       <div class="addr-grid" data-addr-suggest>
@@ -3870,6 +4024,41 @@ async function newCustomer() {
       </div>
     </div>
     <label style="grid-column:1/-1">Notes<textarea name="notes"></textarea></label><div><button class="btn red big">Save customer</button></div></form></div>`, _rt)) return;
+  const form = $('#cf'), save = form.querySelector('button.btn.big');
+  const error = $('#customer-error'), info = $('#draft-info');
+  const record = drafts.draft('customer');
+  customerDraft ||= record.read();
+  const draft = customerDraft || {};
+  for (const field of form.elements) {
+    if (field.name && Object.hasOwn(draft.values || {}, field.name)) field.value = draft.values[field.name];
+  }
+  $('#cf-same').checked = draft.same ?? true;
+  info.hidden = !customerDraft;
+  function remember() {
+    draft.values = { ...draft.values, ...Object.fromEntries(new FormData(form)) };
+    draft.same = $('#cf-same').checked;
+    customerDraft = draft;
+    record.write({values:draft.values,same:draft.same,createKey:draft.createKey});
+    info.hidden = false;
+  }
+  function updateState() {
+    save.disabled = !!draft.busy;
+    save.textContent = draft.busy ? 'Saving…' : 'Save customer';
+    $('#discard-customer').disabled = !!draft.busy;
+    error.hidden = !draft.error;
+    error.textContent = draft.error || '';
+
+  }
+  form.inert = !!draft.busy;
+  updateState();
+  form.addEventListener('input', remember);
+  form.addEventListener('change', remember);
+  $('#discard-customer').onclick = () => {
+    if (!confirm('Discard this customer draft?')) return;
+    record.remove();
+    customerDraft = null;
+    newCustomer();
+  };
   mountPinMap($('#new-cust-map'), { addressOf: () => { const f = $('#cf'); return { address: f.address.value, city: f.city.value, state: f.state.value, zip: f.zip.value }; } });
   bindAddressSuggest($('#cf'));
   const same = $('#cf-same'), svc = $('#cf-svc');
@@ -3879,17 +4068,39 @@ async function newCustomer() {
   $('#cf').onsubmit = async e => {
     e.preventDefault();
     const f = e.target, b = formData(f), useSame = !same || same.checked;
-    if (!useSame && !String(b.svc_address || '').trim()) { toast('Enter the street for the service address, or check “Service address is the same as billing.”'); return; }
-    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || 'AZ', zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m };
+    if (draft.busy) return;
+    remember();
+    if (!useSame && !String(b.svc_address || '').trim()) {
+      draft.error = 'Enter the service street address.';
+      updateState();
+      form.elements.svc_address.focus();
+      return;
+    }
+    draft.busy = true;
+    draft.error = '';
+    updateState();
+    form.inert = true;
+    const fromRequest = qs().get('return') === 'request';
+    if (!draft.createKey) { draft.createKey = crypto.randomUUID(); record.write({values:draft.values,same:draft.same,createKey:draft.createKey}); }
+    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || 'AZ', zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m, idempotency_key: draft.createKey };
     try {
-      const c = await createCustomerGuarded(body);
-      if (!useSame) {
-        try { await post(`/customers/${c.id}/locations`, { address: b.svc_address, unit: b.svc_unit, city: b.svc_city, state: b.svc_state || 'AZ', zip: b.svc_zip, label: b.svc_label }); }
-        catch (er) { toast(er.message || 'Customer saved, but the service address could not be added.'); }
-      }
-      if (c.geocode_warning) { toast(c.geocode_warning); if (qs().get('return') !== 'request') { location.hash = `#/customers/${c.id}?tab=places`; return; } }
-      location.hash = qs().get('return') === 'request' ? `#/jobs/new?customer_id=${c.id}` : `#/customers/${c.id}`;
-    } catch (er) { if (!er.handled) toast(er.message); }
+      if (!useSame) body.service_location = { address: b.svc_address, unit: b.svc_unit, city: b.svc_city, state: b.svc_state || 'AZ', zip: b.svc_zip, label: b.svc_label };
+      const c = await createCustomerGuarded(body, draft.createKey);
+      record.remove();
+      customerDraft = null;
+      if (c.geocode_warning) toast(c.geocode_warning);
+      if (form.isConnected) location.hash = fromRequest ? `#/jobs/new?customer_id=${c.id}` : `#/customers/${c.id}${c.geocode_warning ? '?tab=places' : ''}`;
+      else toast('Customer saved');
+    } catch (er) {
+      if (!er.handled) draft.error = 'Save unconfirmed. Check Customers before retrying. ' + er.message;
+    } finally {
+      draft.busy = false;
+      form.inert = false;
+      if (form.isConnected) {
+        updateState();
+        if (draft.error) error.focus();
+      } else if ($('#cf')) newCustomer();
+    }
   };
 }
 const TL_ICON = { job: '🔧', call: '📞', note: '📝', invoice: '🧾', payment: '💵', flag: '🚩', message: '💬', photo: '📷' };
@@ -3903,8 +4114,8 @@ async function customerDetail(id) {
   const tabs = [['overview', 'Overview'], ['places', `Locations & equipment (${c.locations.length})`], ['people', `People (${c.contacts.length})`], ['attachments', `Attachments (${(c.attachments || []).length})`], ['timeline', 'Timeline']];
   const loc = (c.locations || [])[0] || {};
   const cTel = c.phone || c.billing_phone || '';
-  const cMaps = [c.billing_address || loc.address, c.billing_city || loc.city].filter(Boolean).join(', ');
-  const cMapsUrl = cMaps ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(cMaps)}` : (loc.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(loc.lat + ',' + loc.lng)}` : '');
+  const nav = customerNavigateChoice(c);
+  const cMapsUrl = nav.maps;
   const header = `${c.do_not_service ? `<div class="banner dnsb">⛔ DO NOT SERVICE — ${esc(c.alert_note || 'Check with the office before scheduling.')}</div>` : c.alert_note ? `<div class="banner warnb">⚠️ ${esc(c.alert_note)}</div>` : ''}
     <div class="ph-cust-actions noprint">
       <button type="button" class="pact pact-call pact-contacts" data-cp-customer="${id}" aria-haspopup="dialog">${ico('call', 26)}<span>Contacts</span></button>
@@ -3914,10 +4125,10 @@ async function customerDetail(id) {
     </div>
     <div class="card prof"><div class="row"><div style="flex:1;min-width:0">${ipv(P, 'name', c.name, 'class="h1ip"')}
       <div class="row small" style="margin-top:6px">${ips(P, 'customer_type', c.customer_type, CTYPE)}${c.customer_type_source === 'inferred' ? ' <span class="chip" title="WEX did not send a type, so it was guessed from the name. Pick the right one here or in the next WEX import.">guessed</span>' : ''} ${c.member ? `<span class="tbadge member ppp" title="${esc(pppWindows(c.member))}">★ PPP · ${esc(c.member.plan_name)} · next visit ${esc(c.member.next_visit_due || 'n/a')}</span>` : '<span class="tbadge">No maintenance plan</span>'}
-      <label class="inl">Pays by ${ips(P, 'preferred_payment', c.preferred_payment, PAYL, '—')}</label><label class="inl">Contact by ${ips(P, 'preferred_contact', c.preferred_contact, PCL, '—')}</label></div>
+      <label class="inl">Payment method ${ips(P, 'preferred_payment', c.preferred_payment, PAYL, '—')}</label><label class="inl">Contact by ${ips(P, 'preferred_contact', c.preferred_contact, PCL, '—')}</label></div>
       <div class="small muted" style="margin-top:4px">💲 ${esc(c.pricing_hint)}</div>
       ${(cTel || c.email || (c.tags || []).length) ? `<div class="cp-contact">${cTel ? `<a class="cptel" href="tel:${esc(telDigits(cTel))}">📞 ${esc(cTel)}</a>` : ''}${c.email ? `<a class="cpmail" href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}${(c.tags || []).map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}</div>
-      <div class="cp-hactions"><a class="btn red big" href="#/jobs/new?customer_id=${id}">+ New Job</a><button type="button" class="btn ghost cp-desk-btn" data-cp-customer="${id}" aria-haspopup="dialog">📞 Contacts</button><button type="button" class="btn ghost" id="cp-edit">Edit</button></div></div>
+      <div class="cp-hactions"><a class="btn red big" href="#/jobs/new?customer_id=${id}">+ New Job</a>${cMapsUrl ? `<a class="btn ghost" target="_blank" rel="noopener" href="${esc(cMapsUrl)}">Navigate</a>` : ''}<button type="button" class="btn ghost cp-desk-btn" data-cp-customer="${id}" aria-haspopup="dialog">📞 Contacts</button><button type="button" class="btn ghost" id="cp-edit">Edit</button></div></div>
     <div class="kpis">${fin ? `<div class="kpi ${c.balance_owed > 0 ? 'bad' : ''}"><span>Balance owed</span><b>${money(c.balance_owed)}</b>${c.billed_through_pm_balance ? `<small>+ ${money(c.billed_through_pm_balance)} billed through them</small>` : ''}${c.overdue_invoices ? `<small class="od-note">Overdue ${money(c.overdue_balance)} · ${c.overdue_invoices} invoice${c.overdue_invoices === 1 ? '' : 's'}</small>` : ''}</div><div class="kpi"><span>Lifetime value</span><b>${money(c.lifetime_value)}</b><small>${c.payments_count} payments</small></div>` : ''}
       <div class="kpi"><span>Open requests</span><b>${c.open_requests.length}</b></div></div>
     <details class="editfold" id="cust-info-fold"><summary>Customer info, address, tags &amp; alert (edit)</summary>
@@ -3925,7 +4136,7 @@ async function customerDetail(id) {
     ${profileContactsHtml(c)}
     <div class="cif-row"><label class="cif"><span class="cif-l">Name</span>${ipv(P, 'name', c.name, 'data-reload="1"')}</label><label class="cif cif-type"><span class="cif-l">Type</span>${ips(P, 'customer_type', c.customer_type, CTYPE)}</label></div>
     <div class="cif-row"><label class="cif"><span class="cif-l">Phone</span>${ipv(P, 'phone', c.phone, 'type="tel" inputmode="tel" placeholder="Phone"')}</label><label class="cif"><span class="cif-l">Email</span>${ipv(P, 'email', c.email, 'type="email" placeholder="Email"')}</label></div>
-    <div class="cif-row"><label class="cif"><span class="cif-l">Pays by</span>${ips(P, 'preferred_payment', c.preferred_payment, PAYL, 'Not sure')}</label></div>
+    <div class="cif-row"><label class="cif"><span class="cif-l">Payment method</span>${ips(P, 'preferred_payment', c.preferred_payment, PAYL, 'Not sure')}</label></div>
     <div class="cif-row"><label class="cif cif-grow"><span class="cif-l">Tags</span>${ipv(P, 'tags', c.tags.join(', '), 'placeholder="comma, separated"')}</label><label class="cif-check"><input type="checkbox" class="ip" data-patch="${P}" data-f="do_not_service" data-reload="1" ${c.do_not_service ? 'checked' : ''}> Do not service</label></div>
     <div class="cif-addr-block" data-addr-suggest>
       <div class="cif-addr"><label class="cif cif-grow"><span class="cif-l">Main / billing address</span>${ipv(P, 'billing_address', c.billing_address, 'placeholder="Street" data-addr-field="street" autocomplete="off"')}</label><label class="cif cif-unit"><span class="cif-l">Unit</span>${ipv(P, 'billing_unit', c.billing_unit, 'placeholder="Apt / Unit / Ste #" size="8" data-addr-field="unit"')}</label></div>
@@ -3947,15 +4158,9 @@ async function customerDetail(id) {
   const fill = {};
   fill.overview = async body => {
     const pm = c.manager, props = c.managed_customers;
-    const reqLc = listControl({ key: 'customer-requests', route, defaultSort: 'work_desc', sortStorage: 'fsm-sort-customer-requests-work-new', options: [
-      ['work_desc', 'Work date (newest to oldest)', jobWorkDay, 'desc', 'job'], ['work_asc', 'Work date (oldest to newest)', jobWorkDay, 'asc', 'job'],
-      ['default', 'Default order'], ['newest', 'Newest', j => phoenixTime(j.created_at), 'desc', 'job'], ['oldest', 'Oldest', j => phoenixTime(j.created_at), 'asc', 'job'],
-      ['scheduled_asc', 'Scheduled date (soonest)', j => j.scheduled_start], ['scheduled_desc', 'Scheduled date (latest)', j => j.scheduled_start, 'desc'],
-      ['type', 'Job type', j => j.label || j.type], ['status', 'Status', j => j.status]
-    ], date: { get: (j, field) => field === 'created' ? j.created_at : jobWorkDay(j), fields: [['work', 'First work date'], ['created', 'Request created']] } });
-    const requests = reqLc.apply(c.open_requests);
+    const requests = [...c.open_requests].sort((a, b) => compareJobs(a, b, 'desc'));
     body.innerHTML = `<div class="grid g2"><div>
-      <div class="card"><h2>Open requests (${requests.length})</h2>${c.open_requests.length || reqLc.range().active ? reqLc.html() : ''}${requests.map(jobRow).join('') || '<p class="muted">No open requests</p>'}<p class="small muted">Several open requests are fine. Scheduling one converts that same request.</p></div>
+      <div class="card"><h2>Open requests (${requests.length})</h2>${requests.map(jobRow).join('') || '<p class="muted">No open requests</p>'}<p class="small muted">Several open requests are fine. Scheduling one converts that same request.</p></div>
       <div class="card"><h2>Maintenance plan &amp; next visit</h2>${customerPlanCards(c.agreements)}${!c.agreements.some(g => planState(g) === 'active') && ME?.role === 'admin' ? pppForm({ customerId: c.id }) : ''}</div>
       </div>
       <div>${pm || props.length || c.customer_type === 'property_manager' ? `<div class="card"><h2>Property management</h2>
@@ -3967,7 +4172,6 @@ async function customerDetail(id) {
           ${props.map(m => { const sub = m.locations.map(l => locationPropertyName(l.label, l.address) || l.address || '').filter(Boolean).join(', '); const nm = m.name.replace('Demo – ', ''); return `<tr><td data-label="Property / owner"><a href="#/customers/${m.id}"><b>${esc(nm)}</b></a>${sub && sub.trim().toLowerCase() !== nm.trim().toLowerCase() ? `<div class="small muted">${esc(sub)}</div>` : ''}</td><td data-label="Tenants & on-site" class="small">${m.tenants.map(x => `${esc(x.name)} ${x.phone ? `<a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>` : ''}`).join('<br>') || '<span class="muted">—</span>'}</td><td data-label="Open">${m.open_jobs}</td><td data-label="Bill to">${m.bill_to_managed ? 'Property manager' : 'Owner'}</td></tr>`; }).join('')}</table>` : ''}</div>` : ''}
       <div class="card"><h2>Custom fields</h2>${Object.entries(c.custom_fields).map(([k, v]) => `<div class="cfr"><span class="muted">${esc(k)}</span> <input class="ip" data-patch="${P}" data-cf="${esc(k)}" data-reload="1" value="${esc(v)}"></div>`).join('') || '<p class="muted">None yet</p>'}
         <form id="cfa" class="row"><input name="k" placeholder="Field name (e.g. PO number)" required><input name="v" placeholder="Value"><button class="btn sm">Add field</button></form></div></div></div>`;
-    reqLc.bind(body);
     $('#cfa').onsubmit = async e => { e.preventDefault(); await patch(P, { custom_fields: { [e.target.k.value.trim()]: e.target.v.value } }); route(); };
   };
   fill.cnotes = async body => {
@@ -3977,7 +4181,7 @@ async function customerDetail(id) {
       <p class="small muted">These stay with this customer and show on every job. Gate and lockbox codes live on each location.</p>
       <form id="cnote" class="notef"><input name="body" placeholder="Add a customer note…" required><button class="btn red">Add note</button></form>
       <div class="nlist">${items.map(n => `<div class="nitem k-customer"><div class="ni-top">${noteTag(n)}${noteActions(n)}</div>${xp(n.body)}<div class="small muted">${fmtAt(n.at)} · ${esc(whoIs(n.author))}${noteEdited(n)}</div></div>`).join('') || '<p class="muted">No customer notes yet.</p>'}</div></div>`;
-    $('#cnote').onsubmit = async e => { e.preventDefault(); try { await post(`${P}/notes`, { body: e.target.body.value }); toast('Note added'); route(); } catch (er) { toast(er.message); } };
+    bindDraftNote($('#cnote'), `${P}/notes`);
     bindNoteActions(body, route);
   };
   fill.places = async body => {
@@ -3999,13 +4203,8 @@ async function customerDetail(id) {
         ${e.notes ? `<div class="small muted">${esc(e.notes)}</div>` : ''}<details data-eqfiles="${e.id}"><summary class="small">Files &amp; attachments</summary><div class="eqf-host"></div></details></details></div>`;
     const addEq = l => `<details class="cpe-add"><summary class="btn ghost sm">+ Add equipment</summary><form class="f eqf" data-loc="${l.id}" style="margin-top:8px"><label>Type<input name="unit_type" required placeholder="Heat pump"></label><label>Brand<input name="brand"></label><label>Model<input name="model"></label><label>Serial<input name="serial"></label><label>Installed<input name="install_date" type="date"></label><label>Warranty ends<input name="warranty_end" type="date"></label><label>Filter size<input name="filter_size"></label><label>Refrigerant<input name="refrigerant"></label><div><button class="btn red">Add unit</button></div></form></details>`;
     const locIds = new Set(c.locations.map(l => l.id));
-    const eqLc = listControl({ key: 'equipment', route, options: [
-      ['default', 'Default order'], ['name', 'Name A–Z', e => e.label || e.unit_type], ['brand', 'Brand A–Z', e => e.brand],
-      ['type', 'Equipment type', e => e.unit_type], ['installed_desc', 'Installed (newest)', e => e.install_date, 'desc'],
-      ['installed_asc', 'Installed (oldest)', e => e.install_date], ['warranty', 'Warranty ending soonest', e => e.warranty_end]
-    ], date: { fields: [['install', 'Install date'], ['warranty', 'Warranty end']], get: (e, field) => field === 'warranty' ? e.warranty_end : e.install_date } });
     const locCard = l => {
-      const eqs = eqLc.apply(l.equipment || []);
+      const eqs = l.equipment || [];
       const addr = [withUnit(l.address, l.unit), l.city, [l.state, l.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
       const meta = [];
       if (l.access_code) meta.push(`<span class="cpl-m">🔑 ${esc(l.access_code)}</span>`);
@@ -4026,14 +4225,13 @@ async function customerDetail(id) {
         ${eqs.length ? `<div class="eqgrid cpe-grid">${eqs.map(eqCard).join('')}</div>` : '<p class="muted small cpl-none">No equipment recorded at this location</p>'}</div>
     </div>`;
     };
-    const unassigned = eqLc.apply((c.equipment || []).filter(e => !e.location_id || !locIds.has(e.location_id)));
-    body.innerHTML = eqLc.html() + `<p class="small muted">The main address is the billing address at the top of this profile. Service locations are extra properties we go to. Scheduling a job at one does not change the main address.</p>` + (() => { const mains = c.locations.filter(isMain), rest = c.locations.filter(l => !isMain(l));
+    const unassigned = (c.equipment || []).filter(e => !e.location_id || !locIds.has(e.location_id));
+    body.innerHTML = `<p class="small muted">The main address is the billing address at the top of this profile. Service locations are extra properties we go to. Scheduling a job at one does not change the main address.</p>` + (() => { const mains = c.locations.filter(isMain), rest = c.locations.filter(l => !isMain(l));
       return (mains.length ? `<div class="cpl-subh cpl-subh-main">Main location</div><div class="cpl-list cpl-main-list">${mains.map(locCard).join('')}</div>` : '') +
         (rest.length ? `${mains.length ? `<div class="cpl-subh">Service locations (${rest.length})</div>` : ''}` + `<div class="cpl-list">${rest.map(locCard).join('')}</div>` : ''); })() + +
       (unassigned.length ? `<div class="card loc cpl cpl-unassigned"><div class="cpl-head"><div class="cpl-title"><div class="cpl-name">Unassigned equipment</div><div class="small muted">Not linked to a location yet</div></div></div><div class="cpl-eq"><div class="eqgrid cpe-grid">${unassigned.map(eqCard).join('')}</div></div></div>` : '') +
       `<details class="card cpl-newloc"><summary><b>+ Add service location</b></summary><form class="f" id="lf" style="margin-top:8px"><label>Property name<input name="label" placeholder="e.g. Sunset Villas"></label>${addrGridHtml({ streetRequired: true, values: { city: 'Tucson', state: 'AZ' } })}<label>Access code<input name="access_code"></label>
       <div><button class="btn red">Add location</button></div></form></details>`;
-    eqLc.bind(body);
     body.querySelectorAll('.cpl-editcust').forEach(b => b.onclick = () => { const f = $('#cust-info-fold'); if (!f) return; f.open = true; f.scrollIntoView({ behavior: 'smooth', block: 'start' }); const inp = f.querySelector('[data-f="billing_address"]'); if (inp) setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 350); });
     const lf = $('#lf');
     if (lf) {
@@ -4107,12 +4305,7 @@ async function signInPage() {
 const SKILL_LIST = ['repair', 'maintenance', 'install', 'swamp_cooler', 'water_heater', 'emergency', 'commercial'];
 async function usersPage() {
   const _rt = ROUTE_GEN;
-  const lc = listControl({ key: 'users', route, options: [
-    ['default', 'Default order'], ['name', 'Name A–Z', u => u.name], ['name_desc', 'Name Z–A', u => u.name, 'desc'],
-    ['newest', 'Newest', u => u.id, 'desc'], ['oldest', 'Oldest', u => u.id],
-    ['role', 'Role', u => u.role], ['status', 'Active first', u => u.active ? 0 : 1]
-  ] });
-  const users = lc.apply(await api('/users'));
+  const users = [...await api('/users')].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   const SK = ['repair', 'maintenance', 'install', 'swamp_cooler', 'water_heater', 'emergency', 'commercial'];
   const row = u => `<tr data-u="${u.id}" class="${u.active ? '' : 'inactive'}"><td data-label="Photo" class="photo-cell">${avatar(u, 'lg')}<label class="btn ghost sm">${u.has_photo ? 'Change' : 'Add photo'}<input type="file" accept="image/*" data-photo="${u.id}" hidden></label>${u.has_photo ? `<button type="button" class="btn ghost sm" data-delphoto="${u.id}">Remove</button>` : ''}</td>
     <td data-label="Name"><input name="name" value="${esc(u.name)}"></td><td data-label="WEX id"><input name="wex_id" value="${esc(u.wex_id || '')}" placeholder="WEX id" size="8" title="Matches this person to WEX techs on import. Leave blank to match by name or nickname."></td><td data-label="Nickname"><input name="nickname" value="${esc(u.nickname || '')}" placeholder="e.g. Sam" maxlength="40" title="Shown on the schedule, with the last initial, instead of a truncated full name"></td><td data-label="Email"><input name="email" type="email" value="${esc(u.email)}"></td>
@@ -4126,7 +4319,7 @@ async function usersPage() {
     <td><button class="btn sm" data-save="${u.id}">Save</button></td></tr>`;
   if (!setApp(`<div class="row"><h1>Users &amp; techs</h1></div>
     <p class="muted small">Each employee needs a <b>username</b> and a <b>password</b> (set or reset here; the password is never shown again). An optional <b>nickname</b> is what the schedule shows (for example Sam T.), with the full name on hover or tap. Tick <b>Works in the field / show on the schedule</b> for anyone who should get a column on the Schedule (techs are on by default; an office admin can be turned on too). Each person can have a profile photo, cropped to a circle. The photo (or initials if there isn’t one) shows on the schedule, job cards, and the My schedule picker.</p>
-    ${lc.html()}<div class="card"><table class="sl users-tbl"><tr><th>Photo</th><th>Name</th><th>WEX id</th><th>Nickname</th><th>Email</th><th>Username</th><th>Password</th><th>Role</th><th>Phone</th><th>Skills</th><th>On schedule</th><th>Active</th><th></th></tr>${users.map(row).join('')}</table></div>
+    <div class="card"><table class="sl users-tbl"><tr><th>Photo</th><th>Name</th><th>WEX id</th><th>Nickname</th><th>Email</th><th>Username</th><th>Password</th><th>Role</th><th>Phone</th><th>Skills</th><th>On schedule</th><th>Active</th><th></th></tr>${users.map(row).join('')}</table></div>
     <details class="card"><summary>Add a user</summary><form id="nu" class="f">
       <label>Name<input name="name" required></label><label>WEX id<input name="wex_id" placeholder="optional"></label><label>Nickname<input name="nickname" placeholder="e.g. Sam" maxlength="40"></label><label>Email<input name="email" type="email" required></label>
       <label>Username<input name="username" required autocomplete="off" placeholder="e.g. jsmith"></label>
@@ -4165,7 +4358,6 @@ async function usersPage() {
     if (!r.ok) { toast('Could not remove photo'); return; }
     TECHS = null; toast('Photo removed'); usersPage();
   });
-  lc.bind();
 }
 
 async function trucksPage() {
@@ -4173,14 +4365,9 @@ async function trucksPage() {
   if (ME.role !== 'admin') { if (!setApp('<div class="card">Office only.</div>', _rt)) return; return; }
   const [trucks, users] = await Promise.all([api('/trucks'), api('/users')]);
   const techsOnly = users.filter(u => u.active && (u.role === 'tech' || u.on_schedule));
-  const lc = listControl({ key: 'trucks', route, options: [
-    ['default', 'Default order'], ['name', 'Name A–Z', t => t.name], ['name_desc', 'Name Z–A', t => t.name, 'desc'],
-    ['newest', 'Newest', t => t.id, 'desc'], ['oldest', 'Oldest', t => t.id],
-    ['tech', 'Assigned tech', t => t.tech], ['plate', 'Plate', t => t.plate], ['status', 'Active first', t => t.active ? 0 : 1]
-  ] });
-  trucks.splice(0, trucks.length, ...lc.apply(trucks));
+  trucks.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   if (!setApp(`<div class="row"><h1>Trucks</h1><span class="sp"></span>${ME.operations_modules?.inventory!==false?'<a class="btn blue" href="#/inventory">Fleet inventory</a>':''}<a class="btn ghost" href="#/users">Users &amp; techs</a></div>
-    ${lc.html()}<div class="card ut-wrap"><table class="sl tt"><tr><th>Name</th><th>Reveal vehicle number</th><th>Plate</th><th>Assigned tech</th><th>Active</th><th></th></tr>${trucks.map(t => `<tr data-t="${t.id}">
+    <div class="card ut-wrap"><table class="sl tt"><tr><th>Name</th><th>Reveal vehicle number</th><th>Plate</th><th>Assigned tech</th><th>Active</th><th></th></tr>${trucks.map(t => `<tr data-t="${t.id}">
       <td data-label="Name"><input name="name" value="${esc(t.name)}"></td><td data-label="Reveal vehicle #"><input name="vehicle_no" value="${esc(t.vehicle_no || '')}" placeholder="as shown in Verizon Reveal"></td>
       <td data-label="Plate"><input name="plate" value="${esc(t.plate || '')}"></td>
       <td data-label="Tech"><select name="tech_id"><option value="">Nobody</option>${techsOnly.map(u => `<option value="${u.id}" ${u.id === t.tech_id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></td>
@@ -4193,7 +4380,6 @@ async function trucksPage() {
     try { await patch(`/trucks/${b.dataset.save}`, { name: g('name').value, vehicle_no: g('vehicle_no').value, plate: g('plate').value, tech_id: g('tech_id').value ? +g('tech_id').value : 0, active: g('active').checked }); TECHS = null; toast('Saved'); trucksPage(); } catch (er) { toast(er.message); }
   });
   $('#nt').onsubmit = async e => { e.preventDefault(); const b = formData(e.target); if (b.tech_id) b.tech_id = +b.tech_id; try { await post('/trucks', b); toast('Added'); trucksPage(); } catch (er) { toast(er.message); } };
-  lc.bind();
 }
 
 // ---------------- Money (admin, read-only reporting; QuickBooks is the official books) ----------------
@@ -4204,6 +4390,7 @@ async function moneyPage() {
   const p = qs(), range = p.get('range') || (p.get('from') ? 'custom' : 'this_month');
   const qsr = range === 'custom' ? `from=${p.get('from') || ''}&to=${p.get('to') || ''}` : `range=${range}`;
   const r = await api(`/money/summary?${qsr}&terms_days=${+p.get('terms') || 0}`);
+  const bucket = p.get('bucket') || '';
   const agingLc = listControl({ key: 'money-aging', route, options: [
     ['default', 'Default order'], ['total_desc', 'Balance high→low', c => +c.total, 'desc'], ['total_asc', 'Balance low→high', c => +c.total],
     ['customer', 'Customer A–Z', c => c.customer], ['invoices', 'Most invoices', c => c.invoices.length, 'desc']
@@ -4212,24 +4399,11 @@ async function moneyPage() {
     ['default', 'Default order'], ['name', 'Name A–Z', o => o.key], ['total_desc', 'Total high→low', o => +o.total, 'desc'],
     ['total_asc', 'Total low→high', o => +o.total], ['invoices', 'Most invoices', o => +o.invoices, 'desc']
   ] });
-  const monthLc = listControl({ key: 'money-months', route, options: [
-    ['default', 'Default order'], ['newest', 'Newest', o => o.key, 'desc'], ['oldest', 'Oldest', o => o.key],
-    ['total_desc', 'Total high→low', o => +o.total, 'desc'], ['total_asc', 'Total low→high', o => +o.total]
-  ] });
-  const payLc = listControl({ key: 'money-payments', route, options: [
-    ['default', 'Default order'], ['amount_desc', 'Amount high→low', m => +m.amount, 'desc'], ['amount_asc', 'Amount low→high', m => +m.amount],
-    ['method', 'Method A–Z', m => m.method], ['count', 'Most payments', m => +m.payments, 'desc']
-  ] });
-  const taxLc = listControl({ key: 'money-tax', route, options: [
-    ['default', 'Default order'], ['newest', 'Newest', m => m.month, 'desc'], ['oldest', 'Oldest', m => m.month]
-  ] });
   r.aging.customers = agingLc.apply(r.aging.customers);
-  r.payments.by_method = payLc.apply(r.payments.by_method);
-  r.sales_tax.by_month = taxLc.apply(r.sales_tax.by_month);
   const t = r.totals, a = r.aging, B = [['current', 'Current'], ['d1_30', '1-30'], ['d31_60', '31-60'], ['d61_90', '61-90'], ['d90_plus', '90+']];
   const csvLink = (tbl, n = 'CSV') => `<a class="btn ghost sm" href="${BASE}/api/v1/money/csv?table=${tbl}&${qsr}" download>⬇ ${n}</a>`;
-  const salesTbl = (k, title, tbl) => `<div class="card"><div class="row"><h2>${title}</h2><span class="sp"></span>${csvLink(tbl)}</div>${(k === 'by_month' ? monthLc : salesLc).html()}<table class="sl"><tr><th>${k === 'by_month' ? 'Month' : k === 'by_tech' ? 'Tech' : 'Job type'}</th><th class="right">Invoices</th><th class="right">Sales (before tax)</th><th class="right">Tax</th><th class="right">Total</th></tr>
-    ${(k === 'by_month' ? monthLc : salesLc).apply(r.sales[k]).map(o => `<tr><td data-label="${title}">${esc(k === 'by_month' ? monthLabel(o.key) : o.key)}</td><td class="right" data-label="Invoices">${o.invoices}</td><td class="right" data-label="Sales">${money(o.sales)}</td><td class="right" data-label="Tax">${money(o.tax)}</td><td class="right" data-label="Total">${money(o.total)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices in this range</td></tr>'}</table></div>`;
+  const salesTbl = (k, title, tbl) => `<div class="card"><div class="row"><h2>${title}</h2><span class="sp"></span>${csvLink(tbl)}</div>${k === 'by_month' ? '' : salesLc.html()}<table class="sl"><tr><th>${k === 'by_month' ? 'Month' : k === 'by_tech' ? 'Tech' : 'Job type'}</th><th class="right">Invoices</th><th class="right">Sales (before tax)</th><th class="right">Tax</th><th class="right">Total</th></tr>
+    ${(k === 'by_month' ? r.sales[k] : salesLc.apply(r.sales[k])).map(o => `<tr><td data-label="${title}">${esc(k === 'by_month' ? monthLabel(o.key) : o.key)}</td><td class="right" data-label="Invoices">${o.invoices}</td><td class="right" data-label="Sales">${money(o.sales)}</td><td class="right" data-label="Tax">${money(o.tax)}</td><td class="right" data-label="Total">${money(o.total)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices in this range</td></tr>'}</table></div>`;
   if (!setApp(`<div class="integ integ-wide">
   <div class="integ-head">
     <div><h1>Money</h1><p class="integ-lead">See what was invoiced and collected in this app, who still owes, and sales tax. Download a spreadsheet of any table. <a href="#/quickbooks">QuickBooks</a> stays the official books.</p></div>
@@ -4262,13 +4436,14 @@ async function moneyPage() {
     <li class="card integ-step">
       <div class="integ-step-h"><span class="integ-n">3</span><div class="integ-step-t">
         <div class="row"><h2>Who still owes</h2><span>${csvLink('aging', 'Customers CSV')}${csvLink('aging_invoices', 'Invoices CSV')}</span></div>
-        <p class="muted">Open invoice balances, grouped by how many days old they are.</p>${agingLc.html()}
+        <p class="muted">Open invoice balances, grouped by how many days past the due date they are. Tap a bucket to see those invoices.</p>${agingLc.html()}
       </div></div>
       <div class="integ-body">
-        <table class="sl"><tr><th>Customer</th>${B.map(([, n]) => `<th class="right">${n}</th>`).join('')}<th class="right">Total</th></tr>
-        ${a.customers.map(c => `<tr><td data-label="Customer"><a href="#/customers/${c.customer_id}"><b>${esc(c.customer)}</b></a><div class="small">${c.invoices.map(i => `<a href="#/documents/${i.document_id}">${esc(i.number)}</a> ${money(i.balance)} (${i.age_days}d)`).join(' · ')}</div></td>${B.map(([k, n]) => `<td class="right" data-label="${n}">${c[k] ? money(c[k]) : '—'}</td>`).join('')}<td class="right" data-label="Total"><b>${money(c.total)}</b></td></tr>`).join('') || `<tr><td colspan=7 class="muted">Nothing outstanding 🎉</td></tr>`}
-        <tr class="tot"><td><b>Total</b></td>${B.map(([k]) => `<td class="right"><b>${money(a.buckets[k])}</b></td>`).join('')}<td class="right"><b>${money(t.outstanding)}</b></td></tr></table>
-        <p class="small muted">Invoices are counted as due on the invoice date. Age is days since that date.</p>
+        <table class="sl"><tr><th>Customer</th>${B.map(([k, n]) => `<th class="right"><a href="#/money?${qsr}&bucket=${k}">${n}</a></th>`).join('')}<th class="right">Total</th></tr>
+        ${a.customers.map(c => `<tr><td data-label="Customer"><a href="#/customers/${c.customer_id}"><b>${esc(c.customer)}</b></a><div class="small">${c.invoices.map(i => `<a href="#/documents/${i.document_id}">${esc(i.number)}</a> ${money(i.balance)} (${i.days_overdue || 0}d overdue)`).join(' · ')}</div></td>${B.map(([k, n]) => `<td class="right" data-label="${n}">${c[k] ? `<a href="#/money?${qsr}&bucket=${k}">${money(c[k])}</a>` : '—'}</td>`).join('')}<td class="right" data-label="Total"><b>${money(c.total)}</b></td></tr>`).join('') || `<tr><td colspan=7 class="muted">Nothing outstanding 🎉</td></tr>`}
+        <tr class="tot"><td><b>Total</b></td>${B.map(([k]) => `<td class="right"><a href="#/money?${qsr}&bucket=${k}"><b>${money(a.buckets[k])}</b></a></td>`).join('')}<td class="right"><b>${money(t.outstanding)}</b></td></tr></table>
+        <p class="small muted">Aging uses each invoice’s due date. Current means the due date is today or later, or the invoice has no due date.</p>
+        ${bucket && B.some(([k]) => k === bucket) ? (() => { const label = B.find(([k]) => k === bucket)[1]; const rows = a.customers.flatMap(c => c.invoices.filter(i => i.bucket === bucket).map(i => ({ ...i, customer: c.customer, customer_id: c.customer_id }))); return `<div class="card" id="money-aging-drill"><div class="row"><h3>${esc(label)} invoices</h3><span class="sp"></span><a class="btn ghost sm" href="#/money?${qsr}">Show all buckets</a></div><table class="sl"><tr><th>Customer</th><th>Invoice</th><th>Due</th><th class="right">Days overdue</th><th class="right">Balance</th></tr>${rows.map(i => `<tr><td><a href="#/customers/${i.customer_id}">${esc(i.customer)}</a></td><td><a href="#/documents/${i.document_id}">${esc(i.number)}</a></td><td>${esc(i.due_date || '—')}</td><td class="right">${i.days_overdue || 0}</td><td class="right">${money(i.balance)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices in this bucket</td></tr>'}</table></div>`; })() : ''}
       </div>
     </li>
     <li class="card integ-step">
@@ -4287,9 +4462,9 @@ async function moneyPage() {
         <p class="muted">How money came in, and sales tax billed versus collected, by month.</p>
       </div></div>
       <div class="integ-body">
-        <div class="grid g2"><div class="card"><div class="row"><h2>Payments by method</h2><span class="sp"></span>${csvLink('payments')}</div>${payLc.html()}<table class="sl"><tr><th>Method</th><th class="right">Payments</th><th class="right">Amount</th><th class="right">Card fees in it</th></tr>
+        <div class="grid g2"><div class="card"><div class="row"><h2>Payments by method</h2><span class="sp"></span>${csvLink('payments')}</div><table class="sl"><tr><th>Method</th><th class="right">Payments</th><th class="right">Amount</th><th class="right">Card fees in it</th></tr>
           ${r.payments.by_method.map(m => `<tr><td data-label="Method">${esc(m.method)}</td><td class="right" data-label="Payments">${m.payments}</td><td class="right" data-label="Amount">${money(m.amount)}</td><td class="right" data-label="Card fees">${m.card_fees ? money(m.card_fees) : '—'}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No payments in this range</td></tr>'}</table></div>
-          <div class="card"><div class="row"><h2>Sales tax by month</h2><span class="sp"></span>${csvLink('sales_tax')}</div>${taxLc.html()}<table class="sl"><tr><th>Month</th><th class="right">Taxable sales</th><th class="right">Tax billed</th><th class="right">Tax collected</th></tr>
+          <div class="card"><div class="row"><h2>Sales tax by month</h2><span class="sp"></span>${csvLink('sales_tax')}</div><table class="sl"><tr><th>Month</th><th class="right">Taxable sales</th><th class="right">Tax billed</th><th class="right">Tax collected</th></tr>
           ${r.sales_tax.by_month.map(m => `<tr><td data-label="Month">${monthLabel(m.month)}</td><td class="right" data-label="Taxable">${money(m.taxable_sales)}</td><td class="right" data-label="Billed">${money(m.tax_billed)}</td><td class="right" data-label="Collected">${money(m.tax_collected)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No invoices in this range</td></tr>'}</table>
           <p class="small muted">${esc(r.sales_tax.note)}</p></div></div>
       </div>
@@ -4302,7 +4477,7 @@ async function moneyPage() {
     const rg = resolveRange({ preset: k });
     location.hash = '#/money?' + new URLSearchParams({ from: rg.from || '1970-01-01', to: rg.to || today(), preset: k, terms: p.get('terms') || '' }).toString();
   };
-  [agingLc, salesLc, monthLc, payLc, taxLc].forEach(x => x.bind());
+  [agingLc, salesLc].forEach(x => x.bind());
 }
 
 // ---------------- Agreements ----------------
@@ -4596,11 +4771,11 @@ function attachDismiss(el, { onClose, backdrop, ignore = [] } = {}) {
   return el;
 }
 
-const dlgBox = html => {
+const dlgBox = (html, onDismiss) => {
   const d = document.createElement('div'); d.className = 'dlg-back'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
   d.innerHTML = `<div class="dlg card"><button type="button" class="dlg-x" data-dismiss aria-label="Close">×</button>${html}</div>`;
   document.body.appendChild(d);
-  attachDismiss(d, { backdrop: d, onClose: () => d.remove() });
+  attachDismiss(d, { backdrop: d, onClose: () => { d.remove(); onDismiss?.(); } });
   return d;
 };
 // ---- v40.30.0 Contacts pop-up: replaces the Call buttons. Lists every number on file for the job (or customer),
@@ -4834,11 +5009,12 @@ async function docExtras(id) {
   const d = await api(`/documents/${id}`), admin = ME.role === 'admin', draft = d.status === 'draft';
   const box = document.createElement('div'); box.className = 'noprint'; box.style.cssText = 'max-width:820px;margin:10px auto';
   box.innerHTML = `<div class="card" id="doc-issued"><div class="row" style="gap:12px;flex-wrap:wrap"><span>Issued <b>${esc(d.issue_date || '—')}</b></span><span>Terms <b>${esc(d.payment_terms || '—')}</b></span><span>Due <b>${esc(d.due_date || '—')}</b></span>${d.overdue ? ` <span class="pill d-overdue">Overdue ${d.days_overdue}d</span>` : ''}${d.invoice_name ? `<span>Name <b>${esc(d.invoice_name)}</b></span>` : ''}${d.wex_number ? `<span class="small muted">WEX ${esc(d.wex_number)}</span>` : ''}<span class="sp"></span>
+    ${d.customer_po ? `<span>PO <b>${esc(d.customer_po)}</b></span>` : ''}
     <a class="btn red sm" target="_blank" rel="noopener" href="${BASE}/api/print/document/${id}">Print view (customer copy)</a></div>
-    ${admin ? `<details style="margin-top:6px"><summary class="small">Edit dates / terms</summary><form class="row" id="ddf" style="gap:8px;margin-top:6px"><label>Issued<input type="date" name="issue_date" value="${esc(d.issue_date || '')}"></label><label>Terms<input name="payment_terms" value="${esc(d.payment_terms || '')}" placeholder="Net 30, Upon Receipt" list="terms"><datalist id="terms"><option>Upon Receipt</option><option>Net 15</option><option>Net 30</option></datalist></label><label>Due<input type="date" name="due_date" value="${esc(d.due_date || '')}"></label><label>Invoice name<input name="invoice_name" maxlength="80" value="${esc(d.invoice_name || '')}" placeholder="e.g. AC repair, Smith"></label><button class="btn sm">Save</button></form><p class="small muted">Leave Due empty to calculate it from Issued + Net days.</p></details>` : ''}</div>
+    ${admin ? `<details style="margin-top:6px"><summary class="small">Edit dates / terms</summary><form class="row" id="ddf" style="gap:8px;margin-top:6px"><label>Issued<input type="date" name="issue_date" value="${esc(d.issue_date || '')}"></label><label>Terms<input name="payment_terms" value="${esc(d.payment_terms || '')}" placeholder="Net 30, Upon Receipt" list="terms"><datalist id="terms"><option>Upon Receipt</option><option>Net 15</option><option>Net 30</option></datalist></label><label>Due<input type="date" name="due_date" value="${esc(d.due_date || '')}"></label><label>Invoice name<input name="invoice_name" maxlength="80" value="${esc(d.invoice_name || '')}" placeholder="e.g. AC repair, Smith"></label><label>Customer PO<input name="customer_po" maxlength="80" value="${esc(d.customer_po || '')}" placeholder="Customer PO #"></label><button class="btn sm">Save</button></form><p class="small muted">Leave Due empty to calculate it from Issued + Net days.</p></details>` : ''}</div>
     <div class="card" id="r3-cost"></div><div class="card" id="r3-doc-ck"></div>`;
   $('#app').appendChild(box);
-  $('#ddf')?.addEventListener('submit', async e => { e.preventDefault(); const b = formData(e.target); const body = { issue_date: b.issue_date || null, payment_terms: b.payment_terms || null, invoice_name: b.invoice_name || '' }; if (b.due_date && b.due_date !== d.due_date) body.due_date = b.due_date; try { await patch(`/documents/${id}`, body); toast('Saved'); route(); } catch (er) { toast(er.message); } });
+  $('#ddf')?.addEventListener('submit', async e => { e.preventDefault(); const b = formData(e.target); const body = { issue_date: b.issue_date || null, payment_terms: b.payment_terms || null, invoice_name: b.invoice_name || '', customer_po: b.customer_po || '' }; if (b.due_date && b.due_date !== d.due_date) body.due_date = b.due_date; try { await patch(`/documents/${id}`, body); toast('Saved'); route(); } catch (er) { toast(er.message); } });
   costCard($('#r3-cost'), 'documents', id).then(() => { if (!$('#r3-cost').innerHTML) $('#r3-cost').remove(); });
   const cks = await api(`/documents/${id}/checklists`).catch(() => ({ items: [] }));
   { const fb = document.createElement('div'); fb.className = 'card noprint'; fb.id = 'doc-files'; $('#r3-doc-ck').insertAdjacentElement('beforebegin', fb); docFilesPanel(fb, id, d.job_id, admin); }
@@ -5078,14 +5254,18 @@ function pbMarkupDraw(host, list, rounds) {
 function readBands(card, x) { x.bands = [...card.querySelectorAll('tr[data-b]')].map(tr => { const g = f => tr.querySelector(`[data-f=${f}]`).value; return { from: +g('from'), to: g('to') === '' ? null : +g('to'), markup_pct: +g('markup_pct'), min_sell: g('min_sell') === '' ? null : +g('min_sell') }; }); }
 
 // ---- Customer create: duplicate warning (same phone / email / name + address)
-async function createCustomerGuarded(body) {
-  try { return await post('/customers', body); }
+async function createCustomerGuarded(body, key) {
+  const send = b => api('/customers', { method: 'POST', headers: key ? { 'Idempotency-Key': key } : {}, body: b });
+  try { return await send(body); }
   catch (er) {
     const dups = er.data?.duplicates; if (er.status !== 409 || !dups?.length) throw er;
     return new Promise((res, rej) => {
-      const d = dlgBox(`<h2>This may be a customer you already have</h2>${dups.map(x => `<div class="row" style="gap:8px;margin:6px 0"><span style="flex:1"><a href="#/customers/${x.id}"><b>${esc(x.name)}</b></a> <span class="small muted">${esc(x.phone || '')} ${esc(x.address || '')} · ${esc((x.reasons || []).join(', '))}</span></span><a class="btn sm" href="#/customers/${x.id}" id="use${x.id}">Use this one</a></div>`).join('')}<div class="row" style="gap:8px;margin-top:10px"><button class="btn red" id="cnew">Create a new customer anyway</button><button class="btn ghost" id="ccan">Cancel</button></div>`);
+      let creating = false;
+      const d = dlgBox(`<h2>This may be a customer you already have</h2>${dups.map(x => `<div class="row" style="gap:8px;margin:6px 0"><span style="flex:1"><a href="#/customers/${x.id}"><b>${esc(x.name)}</b></a> <span class="small muted">${esc(x.phone || '')} ${esc(x.address || '')} · ${esc((x.reasons || []).join(', '))}</span></span><a class="btn sm" href="#/customers/${x.id}" id="use${x.id}">Use this one</a></div>`).join('')}<div class="row" style="gap:8px;margin-top:10px"><button class="btn red" id="cnew">Create a new customer anyway</button><button class="btn ghost" id="ccan">Cancel</button></div>`, () => {
+        if (!creating) rej(Object.assign(new Error('Cancelled'), { handled: true }));
+      });
       d.querySelectorAll('a.btn').forEach(a => a.addEventListener('click', () => { d.close(); rej(Object.assign(new Error('Using the existing customer'), { handled: true })); }));
-      d.querySelector('#cnew').onclick = async () => { d.close(); try { res(await post('/customers', { ...body, force_duplicate: true })); } catch (e2) { rej(e2); } };
+      d.querySelector('#cnew').onclick = async () => { creating = true; d.close(); try { res(await send({ ...body, force_duplicate: true })); } catch (e2) { rej(e2); } };
       d.querySelector('#ccan').onclick = () => { d.close(); rej(Object.assign(new Error('Cancelled'), { handled: true })); };
     });
   }
@@ -5097,18 +5277,13 @@ async function createCustomerGuarded(body) {
 async function checklistTemplatesPage() {
   const _rt = ROUTE_GEN;
   if (ME.role !== 'admin') { if (!setApp('<div class="card">Office only.</div>', _rt)) return; return; }
-  const lc = listControl({ key: 'checklists', route, options: [
-    ['default', 'Name A–Z'], ['name_desc', 'Name Z–A', t => t.name, 'desc'], ['newest', 'Newest', t => t.id, 'desc'], ['oldest', 'Oldest', t => t.id],
-    ['items', 'Most items', t => t.item_count, 'desc'], ['status', 'Active first', t => t.active ? 0 : 1]
-  ] });
-  const q = qs().get('q') || '', list = lc.apply(await api(`/checklists?all=1&q=${encodeURIComponent(q)}`));
+  const q = qs().get('q') || '', list = [...await api(`/checklists?all=1&q=${encodeURIComponent(q)}`)].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   if (!setApp(`<h1>Checklists</h1><p class="small muted">A checklist is never added to a job on its own. When a job’s type matches a rule below, it is <b>suggested</b> on the job and someone taps Add. Leave the rule empty and turn suggestions off to only add it by hand. Types are matched ignoring case and punctuation (e.g. “Maintenance”, “System Checkup”).</p>
-    ${lc.html()}<form id="tq" class="row" style="gap:8px"><input name="q" value="${esc(q)}" placeholder="Search templates" style="flex:1"><button class="btn sm">Search</button></form>
+    <form id="tq" class="row" style="gap:8px"><input name="q" value="${esc(q)}" placeholder="Search templates" style="flex:1"><button class="btn sm">Search</button></form>
     <div class="card">${list.map(t => `<div class="ckrule" data-id="${t.id}" style="border-bottom:1px solid #eee;padding:8px 0"><div class="row" style="gap:8px"><b style="flex:1">${esc(t.name)}</b><span class="small muted">${t.items_pending ? `${t.expected_item_count || 0} items (not filled in yet)` : t.item_count + ' items'}${t.active ? '' : ' · inactive'}</span></div>
       <div class="row" style="gap:8px;flex-wrap:wrap"><label style="flex:1;min-width:200px">Suggest on job types (comma separated)<input data-f="types" value="${esc((t.applies_to_types || []).join(', '))}" placeholder="e.g. Maintenance, Inspection"></label><label class="row" style="flex-direction:row;gap:4px;font-weight:400"><input type="checkbox" data-f="auto" ${t.auto_add ? 'checked' : ''}> Suggest</label><button class="btn sm" data-save>Save</button></div></div>`).join('') || '<p class="muted">No templates</p>'}</div>`, _rt)) return;
   $('#tq').onsubmit = e => { e.preventDefault(); location.hash = '#/checklists?q=' + encodeURIComponent(e.target.q.value); };
   document.querySelectorAll('.ckrule').forEach(r => r.querySelector('[data-save]').onclick = async () => { try { await patch(`/checklists/${r.dataset.id}`, { applies_to_types: r.querySelector('[data-f=types]').value.split(',').map(x => x.trim()).filter(Boolean), auto_add: r.querySelector('[data-f=auto]').checked }); toast('Saved'); } catch (e) { toast(e.message); } });
-  lc.bind();
 }
 
 boot();
@@ -5293,7 +5468,7 @@ function jobArrange(j, screen, id, admin, isTech) {
       <form id="njob" class="notef"><select name="type" aria-label="Kind of job note"><option value="job">Job note</option><option value="call">Call note</option><option value="initial_call">Initial call</option></select><input name="body" placeholder="Write a job note…" required><button class="btn red">Add job note</button></form>
       <div class="nlist">${jobNotes.map(n => `<div class="nitem"><div class="ni-top">${noteTag(n)}${n.flagged ? ' 🚩' : ''}${noteActions(n)}</div>${xp(n.body)}<div class="small muted">${fmtAt(n.created_at)} · ${esc(whoIs(n.created_by))}${noteEdited(n)}</div></div>`).join('') || '<p class="muted">No job notes yet.</p>'}</div>`;
     grid.appendChild(c1);
-    c1.querySelector('#njob').onsubmit = async e => { e.preventDefault(); try { await post(`/jobs/${id}/notes`, formData(e.target)); route(); } catch (er) { toast(er.message); } };
+    bindDraftNote($('#njob'), `/jobs/${id}/notes`);
     bindNoteActions(c1, route);
     const c2 = document.createElement('div'); c2.className = 'card notecard ro'; c2.innerHTML = `<div class="nc-head">${tag('custnote')}<h2>Customer notes</h2></div><p class="small muted">Shared with every job for ${esc(j.customer)}. Read-only here. <a href="#/customers/${j.customer_id}/all-notes?kind=customer">Manage on the customer profile ›</a></p><div class="nlist" id="njc"><p class="muted">Loading…</p></div>`;
     grid.appendChild(c2);
@@ -5331,7 +5506,7 @@ async function profileSections(c, id, P, fill, fin) {
     { key: 'jobs', kind: 'job', title: 'Jobs', count: jobs.length, summary: jobs.length ? `${jobs.filter(j => j.job_status !== 'closed' && j.status !== 'complete' && j.status !== 'canceled').length} open · newest work date: ${esc([...jobs].sort((a, b) => compareJobs(a, b, 'desc'))[0].summary || [...jobs].sort((a, b) => compareJobs(a, b, 'desc'))[0].label || '')}` : 'No jobs yet',
       html: `${jobs.length ? '<label class="lc-field"><span>Sort by</span><select id="customer-jobs-sort" aria-label="Sort customer jobs"><option value="work_desc">Work date (newest to oldest)</option><option value="work_asc">Work date (oldest to newest)</option><option value="newest">Newest (created date)</option><option value="oldest">Oldest (created date)</option></select></label>' : ''}<div class="joblist" id="customer-jobs-list">${jobs.map(j => `<div class="jrow" data-customer-job="${j.id}">${jn({ id: j.id, job_no: j.job_no || j.job_number })}${typeLbl(j)}<span class="jr-sum clamp1" title="${esc(j.summary)}">${esc(j.summary)}</span>${pill(j.status)}${jobCountsHtml(j)}<span class="jr-when nw small muted">${esc(jobWorkDay(j))}</span></div>`).join('') || '<p class="muted">No jobs yet.</p>'}</div>` },
     ...(fin ? [{ key: 'docs', kind: 'invoice', title: 'Invoices & payments', count: docs.length, summary: `${plural(docs.length, 'document')} · balance owed ${money(c.balance_owed)} · ${plural(c.payments_count || 0, 'payment')}`,
-      html: `<div class="joblist">${docs.map(d => `<div class="jrow">${tag(d.kind === 'estimate' ? 'estimate' : 'invoice')}<a href="#/documents/${d.id}"><b>${esc(d.number)}</b></a><span class="pill d-${d.status}">${esc(d.status)}</span></div>`).join('') || '<p class="muted">No invoices or proposals yet.</p>'}</div>` }] : []),
+      html: `<div class="joblist">${docs.map(d => `<div class="jrow">${tag(d.kind === 'estimate' ? 'estimate' : 'invoice')}<a href="#/documents/${d.id}"><b>${esc(d.number)}</b></a><span class="pill d-${d.status}">${esc(d.status)}</span><span class="small muted">${esc((d.issue_date || d.created_at || '').slice(0, 10) || '—')}</span><span class="small">${money(d.total)}</span><span class="small">${d.kind === 'invoice' ? money(d.balance) : ''}</span><span class="small muted">${d.due_date ? 'Due ' + esc(d.due_date) : ''}</span></div>`).join('') || '<p class="muted">No invoices or proposals yet.</p>'}</div>` }] : []),
     { key: 'files', kind: 'photo', title: 'Files & photos', count: (c.attachments || []).length, summary: (c.attachments || []).length ? 'Photos and documents from all jobs' : 'None yet', lazy: fill.attachments },
     { key: 'timeline', kind: 'timeline', title: 'Timeline', summary: 'Calls, notes, jobs, invoices and payments, newest first', lazy: fill.timeline },
   ];
@@ -5429,18 +5604,36 @@ async function customerNotesScreen(cid) {
   if (!setApp(`<div class="scr-top"><a class="btn ghost sm" href="#/customers/${cid}">← Back to ${esc(c.name)}</a></div><div class="scr-head">${tag('allnotes')}<h1>All notes</h1></div>
     <div class="keyline"><span class="kl-cust"><a href="#/customers/${cid}">${esc(c.name)}</a></span><span class="small muted">Each note shows its type and where it lives. Job and invoice notes are edited in their own place.</span></div>
     <div class="row chips-wrap" style="margin:10px 0">${chips.map(([k, t, n, tk]) => `<a class="qchip ${kind === k ? 'on' : ''}" href="#/customers/${cid}/all-notes${k ? '?kind=' + k : ''}">${tag(tk, t)} <b>${n}</b></a>`).join('')}</div>
-    ${!kind || kind === 'customer' ? `<div class="card notecard"><div class="nc-head">${tag('custnote')}<h2>Add a customer note</h2></div><p class="small muted">Customer notes show on the profile and on every job for this customer.</p><form id="ncust" class="notef"><input name="body" placeholder="Gate code, call ahead, preferences…" required><button class="btn red">Add customer note</button></form></div>` : ''}
+    ${!kind || kind === 'customer' ? `<div class="card notecard"><div class="nc-head">${tag('custnote')}<h2>Add a customer note</h2></div><p class="small muted">Customer notes show on the profile and on every job for this customer.</p><form id="ncust" class="notef"><input name="body" placeholder="Call ahead, preferences, access notes live on the location…" required><button class="btn red">Add customer note</button></form></div>` : ''}
     <div class="card"><div class="nlist">${r.items.map(n => `<div class="nitem k-${n.kind}"><div class="ni-top">${noteTag(n)}<span class="ni-src">${n.kind === 'customer' ? `<a href="#/customers/${cid}?open=cnotes">Customer record</a>` : n.kind === 'invoice' ? (n.source.document_id ? `<a href="#/documents/${n.source.document_id}">${esc(n.source.label)}</a>` : esc(n.source.label)) : `<a class="jn" href="#/jobs/${n.source.job_id}/notes">${esc(n.source.job_no)}</a>`}</span>${n.flagged ? '<span>🚩</span>' : ''}${noteActions(n)}</div>
       ${xp(n.body)}<div class="small muted">${n.from_document && n.invoice_date ? 'Invoice date ' + new Date(n.invoice_date + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' }) : fmtAt(n.at) + ' · ' + esc(whoIs(n.author))}${noteEdited(n)}${n.location ? ' · ' + esc(n.location) : ''}${n.kind === 'job' ? ` · <a href="#/jobs/${n.source.job_id}/notes">Open job notes</a>` : ''}${n.kind === 'invoice' && n.source.document_id ? ` · <a href="#/documents/${n.source.document_id}">Open invoice</a>` : ''}</div></div>`).join('') || '<p class="muted">No notes match.</p>'}</div></div>`, _rt)) return;
-  $('#ncust')?.addEventListener('submit', async e => { e.preventDefault(); try { await post(`/customers/${cid}/notes`, { body: e.target.body.value }); route(); } catch (er) { toast(er.message); } });
+    bindDraftNote($('#ncust'), `/customers/${cid}/notes`);
   bindNoteActions(document.getElementById('app'), route);
 }
 
-// ---- invoice page: notes that live only on this invoice
-function invoiceNotesCard(d, admin) {
-  const ns = d.invoice_notes || [];
-  return `<div class="card noprint notecard" id="inv-notes" style="max-width:820px;margin:14px auto"><div class="nc-head">${tag('invnote')}<h2>Invoice notes</h2></div>
-    <p class="small muted">These stay on <b>${esc(d.number)}</b> only. They are not job notes and not customer notes.${d.job_id ? ` <a href="#/jobs/${d.job_id}/notes">Job notes ›</a>` : ''}</p>
-    ${admin && d.job_id ? `<form id="ninv" class="notef"><input name="body" placeholder="Write an invoice note…" required><button class="btn red">Add invoice note</button></form>` : ''}
-    <div class="nlist">${ns.map(n => `<div class="nitem"><div class="ni-top">${tag('invnote')}${noteActions({ ...n, type: 'invoice' })}</div>${xp(n.body)}<div class="small muted">${fmtAt(n.created_at)} · ${esc(whoIs(n.created_by))}${noteEdited(n)}</div></div>`).join('') || '<p class="muted">No notes on this invoice.</p>'}</div></div>`;
+function bindDraftNote(form,path) {
+  if (!form) return;
+  const draft = drafts.draft(path);
+  const data = draft.read();
+  if (data) for (const f of form.elements) if (f.name && data[f.name]) f.value = data[f.name];
+  const status = document.createElement('p');
+  status.role = 'status';
+  status.hidden = !data;
+  status.textContent = 'Note restored';
+  form.after(status);
+  form.oninput = () => draft.write(form.elements.body.value ? formData(form) : null);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (form.inert) return;
+    form.inert = true;
+    try {
+      await post(path, formData(form));
+      draft.remove();
+      if (form.isConnected) route();
+    } catch (error) {
+      status.hidden = false;
+      status.textContent = error.message + '. Check existing notes before retrying.';
+      form.inert = false;
+    }
+  };
 }

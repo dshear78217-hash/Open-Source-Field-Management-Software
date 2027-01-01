@@ -67,6 +67,8 @@ export async function enrollPlan(env, actor, a, ctx) {
   if (!loc) loc = (await one(env, 'SELECT id FROM locations WHERE customer_id=? ORDER BY id LIMIT 1', cid))?.id ?? null;
   const row = planEnrollmentValues(actor, { ...a, ...details, price: a.price ?? details.annual_price, start_date: undefined }, cid, loc);
   Object.assign(row, details);
+  // New enrollments omit `active`; the column default is 1. Missing active must not look expired.
+  if (row.active == null) row.active = 1;
   if (isInactivePlan(planStatus(row))) row.next_visit_due = null;
   const cols = Object.keys(row);
   const r = await env.DB.prepare(`INSERT INTO agreements (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')}) RETURNING id`)

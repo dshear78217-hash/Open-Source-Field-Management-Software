@@ -301,6 +301,8 @@ export function renderInvoiceEmailHtml(doc, { subject, body, link, attachments }
                 <td style="padding:14px 16px;font-size:13px;color:#555555">${esc(title)} #</td>
                 <td align="right" style="padding:14px 16px;font-size:14px;font-weight:700;color:#111111">${esc(doc.number)}</td>
               </tr>
+              ${doc.invoice_name ? `<tr><td style="padding:6px 16px;font-size:13px;color:#555555">Name</td><td align="right" style="padding:6px 16px;font-size:14px;color:#111111">${esc(doc.invoice_name)}</td></tr>` : ''}
+              ${doc.customer_po ? `<tr><td style="padding:6px 16px;font-size:13px;color:#555555">PO #</td><td align="right" style="padding:6px 16px;font-size:14px;color:#111111">${esc(doc.customer_po)}</td></tr>` : ''}
               ${doc.issue_date ? `<tr><td style="padding:6px 16px;font-size:13px;color:#555555">Issued</td><td align="right" style="padding:6px 16px;font-size:14px;color:#111111">${esc(day(doc.issue_date))}</td></tr>` : ''}
               ${!prop && doc.due_date ? `<tr><td style="padding:6px 16px;font-size:13px;color:#555555">Due Date</td><td align="right" style="padding:6px 16px;font-size:14px;font-weight:700;color:#111111">${esc(day(doc.due_date))}</td></tr>` : ''}
               <tr>
@@ -505,7 +507,7 @@ export async function getPublicInvoice(env, token) {
   const now = new Date().toISOString();
   if (row.revoked_at || row.status === 'void' || row.expires_at <= now) throw err('Invoice not found', 404);
   const d = await one(env, `SELECT d.id, d.kind, d.number, d.wex_number, d.status, d.tax_rate,d.tax_exempt,d.card_surcharge_pct_snapshot, d.discount_type, d.discount_value, d.pay_method,
-      d.notes, d.issue_date, d.payment_terms, d.due_date, d.job_id,
+      d.notes, d.issue_date, d.payment_terms, d.due_date, d.job_id, d.invoice_name, d.customer_po,
       c.name customer, l.address, l.unit, l.city, l.state, l.zip, j.job_number job_no
     FROM documents d JOIN customers c ON c.id=d.customer_id
     LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN locations l ON l.id=j.location_id
@@ -637,11 +639,12 @@ export function renderPublicInvoiceHtml(inv) {
   <div class="hdr-doc">
     <div class="k">${esc(title)}</div>
     <div class="n">${esc(inv.number)}</div>
+    ${inv.invoice_name ? `<div class="s">${esc(inv.invoice_name)}</div>` : ''}
   </div>
 </div>
 <div class="meta">
   <div><b>Bill to</b><br>${esc(inv.customer)}${addr ? `<br>${esc(addr)}` : ''}</div>
-  <div>${inv.issue_date ? `Issued: <b>${esc(day(inv.issue_date))}</b><br>` : ''}${!prop && inv.payment_terms ? `Terms: ${esc(inv.payment_terms)}<br>` : ''}${!prop && inv.due_date ? `Due: <b>${esc(day(inv.due_date))}</b><br>` : ''}${inv.job_no ? `Job: ${esc(inv.job_no)}` : ''}</div>
+  <div>${inv.invoice_name ? `Name: <b>${esc(inv.invoice_name)}</b><br>` : ''}${inv.customer_po ? `PO: <b>${esc(inv.customer_po)}</b><br>` : ''}${inv.issue_date ? `Issued: <b>${esc(day(inv.issue_date))}</b><br>` : ''}${!prop && inv.payment_terms ? `Terms: ${esc(inv.payment_terms)}<br>` : ''}${!prop && inv.due_date ? `Due: <b>${esc(day(inv.due_date))}</b><br>` : ''}${inv.job_no ? `Job: ${esc(inv.job_no)}` : ''}</div>
 </div>
 <table><tr><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr>${rows}</table>
 <table class="tot" style="width:280px;margin-left:auto"><tr><td>Subtotal</td><td class="r">${money(t.subtotal)}</td></tr>${t.discount ? `<tr><td>Discount</td><td class="r">-${money(t.discount)}</td></tr>` : ''}${t.tax_exempt ? `<tr><td>Tax exempt</td><td class="r">${money(0)}</td></tr>` : t.tax ? `<tr><td>Tax (${esc(t.tax_rate)}%)</td><td class="r">${money(t.tax)}</td></tr>` : ''}${t.card_surcharge ? `<tr><td>Card fee</td><td class="r">${money(t.card_surcharge)}</td></tr>` : ''}
@@ -683,6 +686,7 @@ function publicShape(d, pay) {
   const out = { number: d.number, kind: d.kind, status: d.status, wex_number: d.wex_number, customer: d.customer,
     address: d.address, unit: d.unit, city: d.city, state: d.state, zip: d.zip,
     issue_date: d.issue_date, payment_terms: d.payment_terms, due_date: d.due_date, job_no: d.job_no, notes: d.notes,
+    invoice_name: d.invoice_name || null, customer_po: d.customer_po || null,
     lines: (d.lines || []).map(l => ({ name: l.name, description: l.description, qty: l.qty, unit_price: l.unit_price, line_total: l.line_total })),
     totals: d.totals, pay, attachments: d.attachments || [] };
   if (d.kind === 'estimate') {

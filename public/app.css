@@ -118,7 +118,6 @@ label.inl{display:inline-flex!important;flex-direction:row!important;align-items
 /* Mobile menu controls are hidden on desktop; drawer is in the document flow. */
 .menu-btn,.nav-backdrop{display:none}
 .nav-drawer{display:contents}
-.sched-bar{align-items:center;gap:10px}
 .sched-nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .qlist{min-width:0}
 .qcard{min-width:0;max-width:100%;overflow:visible}
@@ -182,14 +181,9 @@ label.inl{display:inline-flex!important;flex-direction:row!important;align-items
   main{padding:12px 10px}
 
   /* Schedule toolbar: title, date stepper, full-width New request. */
-  .sched-bar{align-items:center}
-  .sched-bar h1{font-size:22px;margin:0;flex:1 1 auto}
-  .sched-bar .sp{display:none}
   .sched-nav{width:100%;justify-content:flex-start}
   .sched-nav .btn{min-width:44px;min-height:44px;padding:8px 12px}
   .sched-nav input[type=date]{flex:1;min-height:44px;min-width:0}
-  .sched-bar .btn.big{width:100%;text-align:center;min-height:44px}
-
   /* Stack Service Queue above the tech schedule. No sticky/fixed panes sliding over each other. */
   .split{display:flex;flex-direction:column;gap:16px;grid-template-columns:none}
   .qside{position:static;max-height:none;overflow:visible;top:auto}
@@ -560,7 +554,6 @@ details.history-fold .timeline{margin:0;padding:8px 14px 12px 28px}
 .att-preview{flex:0 0 72px;width:72px;height:72px;border-radius:8px;overflow:hidden;background:#eee;display:block}
 .att-preview img{width:100%;height:100%;object-fit:cover}
 .att-form{margin-top:10px}
-.att-form .cam-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 .photo-cell{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .users-tbl .photo-cell .btn{min-height:44px}
 @media (max-width:900px){
@@ -1849,11 +1842,6 @@ button.kpi.cpk{font:inherit;text-align:left;cursor:pointer;border:1px solid var(
 @media(min-width:1680px){
  .daygrid{--col-w:clamp(170px, calc((100vw - 560px) / var(--col-count, 6)), 235px)}
 }
-.colw-ctl{display:inline-flex;align-items:center;gap:3px;background:#eef2f6;border:1px solid var(--line);border-radius:9px;padding:2px 4px;font-size:12px}
-.colw-ctl button{border:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;padding:3px 7px;border-radius:6px;cursor:pointer;min-height:28px}
-.colw-ctl button:hover{background:#fff}
-.colw-ctl .colw-lbl{font-size:11px;color:var(--muted);padding:0 3px;white-space:nowrap}
-@media(max-width:700px){.colw-ctl{display:none!important}}
 
 /* Layout switcher card in Settings */
 .layout-card .row{flex-wrap:wrap;gap:10px;align-items:center}
@@ -1994,8 +1982,6 @@ body.layout-new .sched-options{min-width:0}
  .ops-line{flex-wrap:wrap}
  .route-cards{grid-template-columns:minmax(0,1fr)}
 }
-.ops-truck-info{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;padding:10px 14px}
-.ops-truck-info span{font-size:13px;color:#52677a}
 
 /* v40.33.0 Inventory redesign (inv2) — global so Classic and New layouts both get it. */
 .inv-actions{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
@@ -2113,4 +2099,27 @@ body.layout-new .sched-options{min-width:0}
   #app .row > [data-jobs-tab]{flex:0 1 auto;max-width:100%;white-space:normal;box-sizing:border-box}
   #app .row:has(> [data-jobs-tab]) > .sp{flex:1 0 100%;height:0;margin:0}
   #app .row:has(> [data-jobs-tab]) > .lc-field,#app .row:has(> [data-jobs-tab]) > #jq{max-width:100%;min-width:0}
+}
+
+/* Office and mobile usability */
+#signout.btn {background:white;color:#173047;border:1px solid #bccbd5}
+.brand img[src="logo.svg"] + [data-brand="app"]:is(span) {display:none}
+#app .card[hidden], #draft-info[hidden], .btn.lc-toggle {display:none!important}
+#draft-info {margin:8px 0 14px;justify-content:space-between}
+#customer-error {background:#fff0ed;color:#811d15;padding:14px;border-left:4px solid currentColor}
+#find-setting {width:100%;margin:6px 0 16px;min-height:44px}
+#toast {max-width:min(90vw,540px);overflow-wrap:anywhere;pointer-events:none}
+#cf button.btn.big {min-height:44px}
+@media(max-width:700px){
+  #toast {bottom:calc(85px + env(safe-area-inset-bottom));width:90vw}
+  .lc-controls .btn.lc-toggle {display:inline-flex!important;align-items:center;min-height:44px}
+  .lc-toggle::after {content:" ▾";margin-left:6px}
+  .lc-toggle[aria-expanded=true]::after {content:" ▴"}
+  .lc-toggle[aria-expanded=false] + .lc-row {display:none!important}
+  .lc-pager:has([data-lc-page] option:only-child) :is(.cust-pagejump,button:disabled){display:none!important}
+  #cf :is(input:not([type=checkbox]),select,textarea),#app .cust-search input {min-height:44px;font-size:16px}
+  #app .qchip {min-height:44px;display:inline-flex;align-items:center}
+}
+@media(max-width:700px){
+  #app:has(.lc-toggle[aria-expanded=false]) .lc-pager:has([data-lc-page] option:only-child) .cust-pagesize {display:none!important}
 }

@@ -67,3 +67,4 @@ export function locationFromBilling(c) {
   const b = billingFields(c);
   return { address: b.address, unit: b.unit, city: b.city || 'Tucson', state: b.state || 'AZ', zip: b.zip, label: 'Main', is_main: 1 };
 }
+

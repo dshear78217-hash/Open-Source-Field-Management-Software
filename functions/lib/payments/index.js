@@ -343,6 +343,12 @@ async function applyRefund(env, actor, ctx, p, ev, evId) {
   next = Math.min(Math.round(next * 100) / 100, p.amount);
   const st = cents(next) >= cents(p.amount) ? 'refunded' : next > 0 ? 'partially_refunded' : 'succeeded';
   await env.DB.prepare('UPDATE payments SET refunded_amount=?, status=? WHERE id=?').bind(next, st, p.id).run();
+  const delta = Math.round((next - prev) * 100) / 100;
+  if (delta > 0) {
+    const refundedAt = new Date(Date.now() - 7 * 3600e3).toISOString().slice(0, 10);
+    try { await env.DB.prepare('INSERT INTO payment_refunds (payment_id, amount, refunded_at) VALUES (?,?,?)').bind(p.id, delta, refundedAt).run(); }
+    catch (e) { if (!/no such table/i.test(String(e?.message || e))) throw e; }
+  }
   const d = await one(env, 'SELECT id, number, status FROM documents WHERE id=?', p.document_id);
   const r = await recompute(env, d.id, d.status);
   if (evId) await env.DB.prepare('UPDATE payment_events SET payment_id=?, detail=? WHERE id=?').bind(p.id, redact(`refunded ${(next - prev).toFixed(2)} (total ${next.toFixed(2)})`), evId).run();

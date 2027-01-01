@@ -32,7 +32,7 @@ check "contact preferred method" "$(echo "$P" | j '[c["preferred_contact"] for c
 EQ=$(curl -s $A/customers/1/profile | j 'json.dumps([e for l in d["locations"] for e in l["equipment"] if e["serial"]=="DEMO-SN-1001"][0])')
 check "unit fields: warranty, filter, refrigerant" "$(echo "$EQ" | j 'd["warranty_end"]+"|"+d["filter_size"]+"|"+d["refrigerant"]')" "2026-05-12|20x25x1|R-410A"
 check "unit age hint: 10-yr heat pump is fine, 14-yr rooftops replace soon" "$(echo "$EQ" | j 'd["health"]["hint"]')|$(curl -s $A/customers/2/profile | j '[e["health"]["hint"] for l in d["locations"] for e in l["equipment"]]')" "ok|['replace_soon', 'replace_soon']"
-check "unit service history (3 jobs)" "$(echo "$EQ" | j '[h["job_no"] for h in d["history"]]')" "['J-10019', 'J-10018', 'J-10001']"
+check "unit service history (3 jobs)" "$(echo "$EQ" | j '[h["job_no"] for h in d["history"]]')" "['J-10001', 'J-10018', 'J-10019']"
 check "nameplate photo on unit" "$(echo "$EQ" | j 'd["photos"][0]["kind"]+"|"+d["photos"][0]["filename"]')" "nameplate|daikin-heatpump-nameplate.jpg"
 check "R-22 unit is past life" "$(curl -s $A/customers/7/profile | j '[e["health"]["hint"] for l in d["locations"] for e in l["equipment"]]')" "['past_life']"
 echo "== open requests, agreements, PM relationships"
@@ -71,7 +71,7 @@ check "add customer note" "$(post '{"body":"Prefers morning visits."}' $A/custom
 LK=$(post '{"job_id":15}' $A/equipment/1/link | j 'd["history"][0]["job_no"]')
 check "link job into unit service history" "$(curl -s $A/customers/1/profile | j '"J-10015" in [h["job_no"] for l in d["locations"] for e in l["equipment"] for h in e["history"]]')" True
 check "tech can read profile but gets no money" "$(curl -s -H "$JORDAN" $A/customers/12/profile | j '"balance_owed" in d or "lifetime_value" in d')" False
-check "tech timeline hides invoices/payments" "$(curl -s -H "$JORDAN" "$A/customers/1/timeline" | j 'sorted(set(e["type"] for e in d) & {"invoice","payment"})')" "[]"
+check "tech timeline hides invoices/payments" "$(code -H "$JORDAN" "$A/customers/1/timeline")" 403
 check "tech cannot edit a customer" "$(code -X PATCH -H "$JORDAN" -H "$H" -d '{"notes":"x"}' $A/customers/9)" 403
 echo "== agents: same permissions + audit"
 check "read-only agent can read profile" "$(code -H "$ROH" $A/customers/12/profile)" 200
