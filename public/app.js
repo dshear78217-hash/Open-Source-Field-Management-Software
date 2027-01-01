@@ -1,9 +1,11 @@
-import { recovery, purgeExpiredDrafts } from './recovery.js?v=40.37.0';
-import { customerNavigateChoice } from './navigate.js?v=40.37.0';
+import { officeSettings, clockText } from './preferences.js?v=41.0.0';
+import { officeTools } from './office.js?v=41.0.0';
+import { recovery, purgeExpiredDrafts } from './recovery.js?v=41.0.0';
+import { customerNavigateChoice } from './navigate.js?v=41.0.0';
 let drafts;
-import { operationsUI } from './operations-ui.js?v=40.37.0';
-import { BRAND } from './brand.js';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=40.37.0';
+import { operationsUI } from './operations-ui.js?v=41.0.0';
+import { BRAND } from './brand.js?v=41.0.0';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=41.0.0';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -184,7 +186,7 @@ const TYPES = { repair: 'Repair', maintenance: 'Maintenance', install: 'Install'
 const hm = t => t ? t.slice(11, 16) : '';
 const azNow = () => new Date(Date.now() - 7 * 3600e3).toISOString();
 const today = () => azNow().slice(0, 10);
-const fmtAt = iso => iso ? new Date(iso).toLocaleString('en-US', { timeZone: 'America/Phoenix', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' AZ' : '';
+const fmtAt = iso => iso ? new Date(iso).toLocaleString('en-US', { timeZone: clockZone(), timeZoneName: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 
 // Dev-only identity switch (ignored by the server unless DEV_AUTH=1). ?as=email sets it.
 const qp = new URLSearchParams(location.search);
@@ -232,7 +234,29 @@ function prefetchSched(d) {
 const formData = f => Object.fromEntries([...new FormData(f)].filter(([, v]) => v !== ''));
 
 let ME = null;
-const ADMIN_NAV = [['#/', 'Schedule'], ['#/jobs', 'Jobs'], ['#/customers', 'Customers'], ['#/documents', 'Invoices'], ['#/proposals', 'Proposals'], ['#/money', 'Money'], ['#/flags', 'Flags'], ['#/map', 'Map'], ['#/smart-dispatch', 'Dispatch'], ['#/inventory', 'Inventory'], ['#/settings', 'Settings']];
+const clockZone = () => ME?.business?.timeZone || 'America/Phoenix';
+let clockTimer;
+function applyBusiness() {
+  ME.business = { city:'Tucson', state:'AZ', area:'', start:'08:00', end:'17:00', radius:75, timeZone:'America/Phoenix', tax:0, terms:'', displayName:'', ...(ME.business || {}) };
+  const title=$('.brand [data-brand="app"]');
+  if (title) {
+    title.textContent=ME.business.displayName || BRAND.appName;
+    title.closest('.brand')?.classList.toggle('named',!!ME.business.displayName);
+  }
+  clearTimeout(clockTimer);
+  function tick(){
+    const el=$('#office-clock');
+    if (el) {
+      try { el.textContent=clockText(clockZone()); } catch { el.textContent=clockText('America/Phoenix'); }
+      el.title=clockZone();
+    }
+    const preview=$('#zone-example'), sel=$('#clock-settings')?.elements?.timeZone;
+    if(preview && sel) { try { preview.textContent=clockText(sel.value); } catch {} }
+    clockTimer=setTimeout(tick,60000-Date.now()%60000+25);
+  }
+  tick();
+}
+const ADMIN_NAV = [['#/overview', 'Overview'], ['#/', 'Schedule'], ['#/jobs', 'Jobs'], ['#/customers', 'Customers'], ['#/documents', 'Invoices'], ['#/proposals', 'Proposals'], ['#/money', 'Money'], ['#/flags', 'Flags'], ['#/map', 'Map'], ['#/smart-dispatch', 'Dispatch'], ['#/inventory', 'Inventory'], ['#/settings', 'Settings']];
 const SETTINGS_PAGES = ['#/settings', '#/time', '#/pricebook', '#/checklists', '#/automation', '#/agents', '#/webhooks', '#/quickbooks', '#/payments', '#/email', '#/chat', '#/agreements', '#/users', '#/trucks', '#/activity', '#/colors', '#/callbacks', '#/tech-order', '#/on-call'];
 const TECH_NAV = [['#/tech', 'My day'], ['#/schedule', 'Schedule'], ['#/jobs', 'Jobs'], ['#/inventory', 'My stock'], ['#/chat', 'Chat']];
 
@@ -368,6 +392,7 @@ async function boot() {
   drafts = recovery(BASE, ME.id ?? ME.email ?? ME.role);
   document.body.classList.toggle('tech', ME.role === 'tech');
   applyLayout();
+  applyBusiness();
   applyTypeColors(ME.type_colors);
   buildTabbar();
   document.body.classList.add('ready');   // nav and tab bar stay hidden until we know the role (no flash of admin tabs for a tech)
@@ -387,7 +412,7 @@ async function boot() {
   $('#who').innerHTML = who;
   $('#signout')?.addEventListener('click', signOut);
   $('#cleardrafts')?.addEventListener('click', () => { if (!confirm('Clear drafts stored for you on this device?')) return; drafts.clear(); customerDraft = null; toast('Drafts cleared'); });
-  if (drafts) drafts.onClear = () => { customerDraft = null; };
+  if (drafts) drafts.onClear = () => { customerDraft = null; office.clearRecent(); };
   roBanner();
   $('#devas')?.addEventListener('change', e => { localStorage.devUser = e.target.value; location.hash = e.target.value.includes('tech') ? '#/tech' : '#/'; location.reload(); });
   const techOk = h => /#\/(tech|jobs|chat|customers|documents|schedule|queue|signin|inventory)(\/|$|\?)/.test(h) || /^(#\/?(\?.*)?)?$/.test(h || '#/');
@@ -435,6 +460,7 @@ async function clearCaches() { try { for (const k of await caches.keys()) await 
 async function signOut() {
   if (!confirm('Sign out and clear your local drafts on this device?')) return;
   drafts?.clear();
+  office.clearRecent();
   customerDraft = null;
  sessionStorage.removeItem("showDispatchCodes"); await fetch(BASE + '/api/v1/auth/logout', { method: 'POST' }).catch(() => {}); await clearCaches(); const root = BASE || '/'; location.href = root.endsWith('/') ? root : root + '/'; }
 function roBanner() {
@@ -456,7 +482,7 @@ const OPS_UI = operationsUI({api,post,esc,setApp,toast,qs:()=>qs(),today:()=>tod
   invalidate:()=>{SCHED_CACHE.clear();SCHED_EXTRAS=null;},setFlags:flags=>{ME.operations_modules=flags;route();}});
 const ROUTES = [
   [/^#\/inventory\/used-list/, OPS_UI.usedListPage],[/^#\/inventory\/receipt-updates/, OPS_UI.receiptUpdatesPage], [/^#\/inventory(?:[/?]|$)/, OPS_UI.inventoryPage], [/^#\/smart-dispatch(?:[/?]|$)/, OPS_UI.dispatchPage], [/^#\/operations-modules(?:[/?]|$)/, OPS_UI.modulesPage],
-  [/^#\/?(\?.*)?$/, schedule], [/^#\/(schedule|dispatch)/, schedule], [/^#\/queue/, queuePage], [/^#\/jobs\/new/, newJob], [/^#\/jobs\/(\d+)\/([a-z-]+)/, jobDetail], [/^#\/jobs\/(\d+)/, jobDetail], [/^#\/jobs/, jobsPage], [/^#\/flags/, flagsPage], [/^#\/colors/, colorsPage], [/^#\/on-call/, onCallPage], [/^#\/callbacks/, callbacksPage], [/^#\/tech-order/, techOrderPage], [/^#\/email/, emailSettingsPage], [/^#\/settings/, settingsPage],
+  [/^#\/overview(?:[/?]|$)/, officeOverview], [/^#\/?(\?.*)?$/, schedule], [/^#\/(schedule|dispatch)/, schedule], [/^#\/queue/, queuePage], [/^#\/jobs\/new/, newJob], [/^#\/jobs\/(\d+)\/([a-z-]+)/, jobDetail], [/^#\/jobs\/(\d+)/, jobDetail], [/^#\/jobs/, jobsPage], [/^#\/flags/, flagsPage], [/^#\/colors/, colorsPage], [/^#\/on-call/, onCallPage], [/^#\/callbacks/, callbacksPage], [/^#\/tech-order/, techOrderPage], [/^#\/email/, emailSettingsPage], [/^#\/settings/, settingsPage],
   [/^#\/customers\/new/, newCustomer], [/^#\/customers\/(\d+)\/all-notes/, customerNotesScreen], [/^#\/customers\/(\d+)/, customerDetail], [/^#\/customers/, customers],
   [/^#\/proposals/, proposals], [/^#\/documents\/(\d+)/, docView], [/^#\/documents/, documents], [/^#\/agreements/, agreements], [/^#\/map/, truckMap],
   [/^#\/automation/, automation], [/^#\/agents/, agents], [/^#\/tech/, techView],
@@ -478,9 +504,11 @@ async function route() {
   closeOverlays({ fromRoute: true });
   closeMenu();
   const h = location.hash || '#/';
+  if (h.startsWith('#/overview') && ME.role !== 'admin') { location.replace('#/tech'); return; }
   // Stay on the board when only the date changes, so the page doesn't blank or look like Jobs while we fetch.
   if (!SCHED_HASH.test(h)) document.body.classList.remove('sched-view', 'sched-mine');
   $('#nav').innerHTML = (ME.role === 'tech' ? TECH_NAV : ADMIN_NAV).filter(([href])=>href==='#/inventory'?ME.operations_modules?.inventory!==false:href==='#/smart-dispatch'?ME.operations_modules?.dispatch!==false:true).map(([href, t]) => `<a href="${href}" class="${navOn(href, h) ? 'on' : ''}">${t}</a>`).join('');
+  office.nav($('#nav'),ADMIN_NAV,h,navOn);
   $('#nav')?.querySelectorAll('a').forEach(a => a.addEventListener('click', closeMenu));
   markTabs(h);
   for (const [re, fn] of ROUTES) {
@@ -775,7 +803,7 @@ function queueBannerHtml(){
 function refreshQueueBanner(){const el=$('#offline-status-banner');if(el){el.innerHTML=queueBannerHtml();el.querySelector('#queue-review')?.addEventListener('click',openQueueReview);}}
 function openQueueReview(){
   const q=queueRead().filter(t=>t?.owner===queueOwner());
-  const d=dlgBox(`<h2>Saved offline status taps</h2><p class="small muted">If a job has changed, check the current status before discarding a saved tap. Retrying never overrides the server's status or time checks.</p>${q.map(t=>`<div class="row" style="flex-wrap:wrap"><a href="#/jobs/${t.id}">Job ${esc(t.job_no||t.id)}${t.visit_id?' · Visit '+esc(t.visit_id):''}</a><b>${esc(TECH[t.status]||t.status)}</b><small>${esc(new Date(t.queued_at).toLocaleString())}</small><span class="small">${esc(t.review?t.error||'Needs review':'Pending')}</span><button class="btn ghost sm" data-discard-tap="${esc(t.key)}">Discard</button>${t.review?`<button class="btn ghost sm" data-retry-tap="${esc(t.key)}">Retry</button>`:''}</div>`).join('')||'Nothing waiting.'}<div class="row"><button class="btn" id="sync-taps">Sync now</button><button class="btn ghost" data-dismiss>Close</button></div>`);
+  const d=dlgBox(`<h2>Saved offline status taps</h2><p class="small muted">If a job has changed, check the current status before discarding a saved tap. Retrying never overrides the server's status or time checks.</p>${q.map(t=>`<div class="row" style="flex-wrap:wrap"><a href="#/jobs/${t.id}">Job ${esc(t.job_no||t.id)}${t.visit_id?' · Visit '+esc(t.visit_id):''}</a><b>${esc(TECH[t.status]||t.status)}</b><small>${esc(fmtAt(t.queued_at))}</small><span class="small">${esc(t.review?t.error||'Needs review':'Pending')}</span><button class="btn ghost sm" data-discard-tap="${esc(t.key)}">Discard</button>${t.review?`<button class="btn ghost sm" data-retry-tap="${esc(t.key)}">Retry</button>`:''}</div>`).join('')||'Nothing waiting.'}<div class="row"><button class="btn" id="sync-taps">Sync now</button><button class="btn ghost" data-dismiss>Close</button></div>`);
   d.querySelectorAll('[data-discard-tap]').forEach(b=>b.onclick=()=>{if(confirm('Discard this saved status without changing the job?')){queueWrite(queueRead().filter(t=>!(t.owner===queueOwner()&&t.key===b.dataset.discardTap)));d.close();refreshQueueBanner();openQueueReview();}});
   d.querySelectorAll('[data-retry-tap]').forEach(b=>b.onclick=()=>{queueWrite(queueRead().map(t=>t.owner===queueOwner()&&t.key===b.dataset.retryTap?{...t,review:false,error:null}:t));d.close();flushQueue();});
   d.querySelector('#sync-taps').onclick=()=>{d.close();flushQueue();};
@@ -803,7 +831,7 @@ async function flushQueue(){
 window.addEventListener('online',flushQueue);
 window.addEventListener('focus',flushQueue);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=40.37.0').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=41.0.0').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -934,7 +962,7 @@ function wireVisits(j, tl, redo) {
     d.querySelector('#vdelok').onclick = async () => { try { await del(`/jobs/${j.id}/visits/${v.id}`); d.close(); toast('Visit removed'); redo(); } catch (e) { toast(e.message); } };
   });
 }
-const fmtLocal = iso => new Date(Date.parse(iso) - 7 * 3600e3).toISOString();
+const actualClock = iso => clockText(clockZone(),new Date(iso));
 
 // ---------------- Schedule (dashboard merged in) + always-visible Service Queue ----------------
 const contactLine = j => { const c = (j.contacts || []).filter(x => x.phone).slice(0, 2); return `<div class="small muted">${c.map(x => `${ROLE[x.role] || x.role}: <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>`).join(' · ')}${j.access?.code ? ' · 🔑 ' + esc(j.access.code.slice(0, 28)) : ''}</div>`; };
@@ -1094,7 +1122,7 @@ function mountPinMap(el, { addressOf, onSave, readOnly } = {}) {
 
 function addrGridHtml({ names = {}, values = {}, streetRequired = false, ipvPath = null, streetExtra = '' } = {}) {
   const n = { street: 'address', unit: 'unit', city: 'city', state: 'state', zip: 'zip', ...names };
-  const v = { street: '', unit: '', city: 'Tucson', state: 'AZ', zip: '', ...values };
+  const v = { street: '', unit: '', city: ME.business.city, state: ME.business.state, zip: '', ...values };
   const inp = (role, extra = '') => {
     const val = v[role] ?? '';
     const req = (role === 'street' && streetRequired) ? ' required' : '';
@@ -1452,9 +1480,10 @@ function jobBlock(j, flagged, opt = {}) {
   const gateTitle = gate2 ? `${gate} · gate ${gate2}` : gate;
   const gateHtml = gate ? `<span class="jgate" title="${esc(gateTitle)}">🔑 ${esc(gateShort(gate))}</span>${gate2 ? `<span class="jgate jgate2" title="${esc(gateTitle)}">gate ${esc(gateShort(gate2))}</span>` : ''}` : '';
   const custName = String(j.customer || j.customer_name || '').trim();
+  const preview = [custName,scheduleCardName(j),clk(start)+'–'+clk(end),techNames(j),j.visit_type_label,j.summary].filter(Boolean).join(' · ');
   const custTop = custName && custName !== scheduleCardName(j) ? `<b class="jcust" title="${esc(custName)}">${esc(custName)}</b>` : '';
   const body = `<b class="jname">${j.customer_plan ? pppStar() : ''}${esc(scheduleCardName(j))}</b>${gateHtml}${phone ? `${schedulePhoneHtml(j)}` : ''}`;
-  return `<div class="jblock ${jobTypeClass(j)}${visitTypeClass(j)}${!j.tech_id ? ' unassigned' : ''}${j.status === 'complete' ? ' done' : ''}${j.helper_for_tech_id ? ' helper' : ''}${lay.cols > 1 ? ' split' : ''}${lay.cols >= 3 ? ' tight' : ''}${opt.horizontal ? ' hz' : ''}${gate2 ? ' has-gate2' : ''}${dragOk ? ' dragok' : ''}" role="link" tabindex="0" data-href="#/jobs/${j.id}" draggable="false" style="${style}" title="${esc(techNames(j))}${j.visit_type_label ? ' · ' + j.visit_type_label : ''}"${dragOk ? ` data-job="${j.id}" data-visit="${j.visit_id}" data-dur="${end - start}" data-start="${start}" data-tech="${opt.laneTech ?? ''}"` : ''}>
+  return `<div class="jblock ${jobTypeClass(j)}${visitTypeClass(j)}${!j.tech_id ? ' unassigned' : ''}${j.status === 'complete' ? ' done' : ''}${j.helper_for_tech_id ? ' helper' : ''}${lay.cols > 1 ? ' split' : ''}${lay.cols >= 3 ? ' tight' : ''}${opt.horizontal ? ' hz' : ''}${gate2 ? ' has-gate2' : ''}${dragOk ? ' dragok' : ''}" role="link" tabindex="0" data-href="#/jobs/${j.id}" draggable="false" style="${style}" title="${esc(preview)}" aria-label="${esc(preview)}"${dragOk ? ` data-job="${j.id}" data-visit="${j.visit_id}" data-dur="${end - start}" data-start="${start}" data-tech="${opt.laneTech ?? ''}"` : ''}>
     ${flag}${helper}${crew}${visitTag(j)}${custTop}${body}</div>`;
 }
 function hourLane() {
@@ -1717,6 +1746,9 @@ function wireSchedPinch(sc) {
   }, { passive: false });
 }
 
+const office = officeTools({api,esc,money,setApp,me:()=>ME,active:tok=>!stale(tok),closeMenu,formatDate:fmtLongDate,clock:hm});
+async function officeOverview(){ return office.overview(ROUTE_GEN); }
+
 async function schedule() {
   const _rt = ROUTE_GEN;
   document.body.classList.add('sched-view');
@@ -1783,8 +1815,11 @@ async function schedule() {
     <div class="hgrid-head"><div class="hgrid-corner"></div><div class="hgrid-hours" style="width:${hl.width}px">${hl.hours}</div></div>${rows}</div></div></div>`;
   const head = (t, title, sub = '', wcss = '') => {
     const label = t && t.id ? shortTech(t) : title;
-    const tip = t && t.id ? (fullTechName(t) || label) : title;
-    return `<div class="daygrid-tech${isOnCall(t) ? ' is-oncall' : ''}" style="${wcss}" title="${esc(tip)}${isOnCall(t) ? ' · On call' : ''}" aria-label="${esc(tip)}${isOnCall(t) ? ', on call' : ''}">${t && t.id ? avatar(t, 'md') : ''}<div><b>${esc(label)}</b>${ocChip(t)}${sub ? `<span>${esc(sub)}</span>` : ''}</div></div>`;
+    const work = (t?.jobs || []).filter(j=>j.status !== 'canceled' && keep(j));
+    const duration = work.reduce((n,j)=>{const {start,end}=jobSpan(j);return n+Math.max(0,end-start);},0);
+    const workload = t?.id ? work.length + (work.length===1?' visit':' visits')+' · '+mins(duration) : '';
+    const tip = t && t.id ? (fullTechName(t) || label)+' · '+workload : title;
+    return `<div class="daygrid-tech${isOnCall(t) ? ' is-oncall' : ''}" style="${wcss}" title="${esc(tip)}${isOnCall(t) ? ' · On call' : ''}" aria-label="${esc(tip)}${isOnCall(t) ? ', on call' : ''}">${t && t.id ? avatar(t, 'md') : ''}<div><b>${esc(label)}</b>${ocChip(t)}${sub ? `<span>${esc(sub)}</span>` : ''}${workload ? `<span class="workload">${esc(workload)}</span>` : ''}</div></div>`;
   };
 
   let grid = '';
@@ -1825,9 +1860,9 @@ async function schedule() {
   if (!setApp(`<div class="sched-chrome">
     <div class="sched-top">
       <button type="button" class="icon-btn" id="sched-back" aria-label="Back">←</button>
-      <h1>Schedule <span class="sched-tz">MST</span></h1>${canPlace()&&ME.operations_modules?.dispatch!==false?'<a class="btn ghost sm smart-dispatch-link" href="#/smart-dispatch?date='+date+'">Smart dispatch</a>':''}
-      <button type="button" class="icon-btn ${listOn ? 'on' : ''}" id="sched-list" aria-label="${listOn ? 'Show day grid' : 'Show list'}" aria-pressed="${listOn ? 'true' : 'false'}">☰</button>
-      <button type="button" class="icon-btn ${hideDone ? 'on' : ''}" id="sched-filter" aria-label="Filter" aria-expanded="false">▾</button>
+      <h1>Schedule <span class="sched-tz" title="Appointments use Arizona time">AZ</span></h1>${canPlace()&&ME.operations_modules?.dispatch!==false?'<a class="btn ghost sm smart-dispatch-link" href="#/smart-dispatch?date='+date+'">Smart dispatch</a>':''}
+      <button type="button" class="icon-btn ${listOn ? 'on' : ''}" id="sched-list" aria-label="${listOn ? 'Show day grid' : 'Show list'}" aria-pressed="${listOn ? 'true' : 'false'}">${listOn ? 'Grid' : 'List'}</button>
+      <button type="button" class="icon-btn ${hideDone ? 'on' : ''}" id="sched-filter" aria-label="Filter" aria-expanded="false">Filters</button>
     </div>
     <div class="sched-daybar" data-compact-schedule>
       ${isPhone() ? `<div class="seg ph-sched-toggle" role="tablist" aria-label="List or schedule">
@@ -1838,7 +1873,8 @@ async function schedule() {
         <a class="icon-btn" href="#/schedule?date=${shift(date, -1)}" aria-label="Previous day">‹</a>
         <label class="sched-date-btn">${fmtLongDate(date)} <span aria-hidden="true">▾</span><input type="date" id="dd" value="${date}" aria-label="Choose date"></label>
         <a class="icon-btn" href="#/schedule?date=${shift(date, 1)}" aria-label="Next day">›</a>
-        <a class="btn red sm sched-new" href="#/jobs/new?date=${date}">+ New</a>
+        ${date!==today()?'<a class="btn ghost sm jump-today" href="#/schedule">Today</a>':''}
+        <a class="btn red sm sched-new"  href="#/jobs/new?date=${date}">+ New</a>
       </div>
       ${onCall ? `<a class="oncall-badge" href="#/on-call?date=${date}" title="On-call schedule">On call: <b>${esc(shortTech(techs.find(t => t.id === onCallId) || { name: onCall.tech, nickname: onCall.nickname }))}</b></a>` : ''}
       ${isPhone() && isNewLayout() ? '<details class="sched-options"><summary>View options</summary>' : ''}<div class="sched-segs">
@@ -1851,7 +1887,9 @@ async function schedule() {
       ${isPhone() && isNewLayout() ? '</details>' : ''}
     </div>
     <div class="filter-pop" id="filter-pop" hidden>
+      <p class="small muted">Office hours ${esc(ME.business.start)}–${esc(ME.business.end)} Arizona · ${esc(ME.business.area || ME.business.city)}</p>
       <label class="inl"><input type="checkbox" id="hide-done" ${hideDone ? 'checked' : ''}> Hide completed jobs</label>
+      <label class="inl"><input type="checkbox" id="compact-day" ${localStorage.fsmCompactDay==='1'?'checked':''}> Compact board</label>
       <div class="legend-h">Job type colors</div>
       ${typeLegend()}
     </div>
@@ -1882,6 +1920,10 @@ async function schedule() {
       const up = list.querySelector('.sq-upcoming'); if (up) reorder(up, q.upcoming || []);
     } catch (er) { toast(er.message || 'Could not sort the queue'); }
   };
+  const density=()=>document.body.classList.toggle('compact-day',localStorage.fsmCompactDay==='1');
+  density();
+  $('#compact-day').onchange=e=>{localStorage.fsmCompactDay=e.target.checked?'1':'0';density();};
+  if ($('#sq-fab')) $('.sched-top').append($('#sq-fab'));
   $('#dd').onchange = e => location.hash = `#/schedule?date=${e.target.value}`;
   document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
   document.querySelectorAll('.jblock .jtel, .tlist .jtel').forEach(el => el.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const n = el.dataset.tel || el.getAttribute('href')?.replace(/^tel:/,''); if (n) location.href = 'tel:' + n; }));
@@ -1962,21 +2004,34 @@ async function jobsPage() {
   if (jobLabelFilter) lp.set('label', jobLabelFilter);
   if (f === 'open') lp.set('open', '1'); else if (f === 'closed') lp.set('closed', '1'); else if (f === 'unbilled') lp.set('uninvoiced', '1');
   lp.set('compact', '1');
-  const data = await api('/jobs?' + lp.toString());
+  const filterKeys=['tech_id','priority','permit_status','city'];
+  const selected=filterKeys.filter(k=>p.get(k));
+  for (const k of selected) lp.set(k,p.get(k));
+  const [data,team]=await Promise.all([api('/jobs?' + lp.toString()),techs().catch(()=>[])]);
+  const choices=(key,list)=>list.map(([v,label])=>`<option value="${esc(v)}" ${p.get(key)===String(v)?'selected':''}>${esc(label)}</option>`).join('');
+  const permits=[['needed','Needed'],['applied','Applied'],['issued','Issued'],['inspection_scheduled','Inspection scheduled'],['passed','Passed'],['failed','Failed'],['closed','Closed']];
+  const clearFilters=changeHash(Object.fromEntries([...filterKeys,'page'].map(k=>[k,''])));
   const rows = data.items || [];
-  let facets = null;
-  const fc = (group, key) => facets && facets[group] ? ` (${facets[group][key] ?? 0})` : '';
   const pager = lc.pager(data, 'jobs');
   if (!setApp(`<div class="row"><h1>Jobs</h1><span class="sp"></span><a class="btn red big" href="#/jobs/new">+ New request</a></div>
-    <div class="row" style="margin-bottom:12px">${[['open', 'Open'], ['closed', 'Closed/Complete'], ...(ME.role === 'admin' ? [['unbilled', 'Completed, not invoiced']] : []), ['all', 'All']].map(([k, t]) => `<a data-jobs-tab="${k}" data-jobs-label="${esc(t)}" class="qchip ${f === k ? 'on' : ''}" href="#/jobs?f=${k}&q=${encodeURIComponent(q)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}">${t}${fc('status', k)}</a>`).join('')}<span class="sp"></span>
-      <label class="lc-field"><select id="jobs-label-filter" aria-label="Filter by job type"><option value="">All job types${fc('labels', '')}</option>${TYPE_CATALOG_UI.filter(([k]) => k !== 'oncall').map(([, , lab]) => '<option value="' + esc(lab) + '"' + (lab === jobLabelFilter ? ' selected' : '') + '>' + esc(lab) + fc('labels', lab) + '</option>').join('')}</select></label>
+    <div class="row" style="margin-bottom:12px">${[['open', 'Open'], ['closed', 'Closed/Complete'], ...(ME.role === 'admin' ? [['unbilled', 'Completed, not invoiced']] : []), ['all', 'All']].map(([k, t]) => `<a data-jobs-tab="${k}" data-jobs-label="${esc(t)}" class="qchip ${f === k ? 'on' : ''}" href="${esc(changeHash({f:k,page:''}))}">${t}</a>`).join('')}<span class="sp"></span>
+      <label class="lc-field"><select id="jobs-label-filter" aria-label="Filter by job type"><option value="">All job types</option>${TYPE_CATALOG_UI.filter(([k]) => k !== 'oncall').map(([, , lab]) => '<option value="' + esc(lab) + '"' + (lab === jobLabelFilter ? ' selected' : '') + '>' + esc(lab) + '</option>').join('')}</select></label>
       <form id="jq" class="row cust-search"><input name="q" value="${esc(q)}" placeholder="Customer, address or job #"><button class="btn">Search</button></form></div>
+    <details class="job-filters" ${selected.length?'open':''}><summary>More filters${selected.length?' ('+selected.length+')':''}</summary>
+    <form id="extra-jobs" class="row">
+      <label>Technician<select name="tech_id"><option value="">Anyone</option>${choices('tech_id',team.map(t=>[t.id,fullTechName(t)]))}</select></label>
+      <label>Priority<select name="priority"><option value="">Any priority</option>${choices('priority',[['emergency','Emergency'],['high','High'],['normal','Normal'],['low','Low']])}</select></label>
+      <label>Permit or inspection<select name="permit_status"><option value="">Any status</option>${choices('permit_status',permits)}</select></label>
+      <label>Service city<input name="city" value="${esc(p.get('city')||'')}" maxlength="80"></label>
+      <button class="btn">Apply</button><a href="${esc(clearFilters)}">Clear filters</a>
+    </form></details>
     ${lc.html(data.date_range)}${pager}
     <div class="card"><table class="sl"><tr><th>Job #</th><th>Type</th><th>Customer / job</th><th>Appointment</th><th>Tech</th><th>Status</th></tr>${rows.map(j => `<tr data-go="${j.id}" class="${jobTypeClass(j)}${!j.tech_id && j.scheduled_start ? ' unassigned' : ''}"><td data-label="Job #"><a class="jn" href="#/jobs/${j.id}">${j.job_no}</a></td><td data-label="Type">${typeLbl(j)}</td>
       <td data-label="Customer"><a href="#/jobs/${j.id}">${esc(j.customer)}</a><div class="small muted">${esc(j.summary)}</div>${j.unbilled_reason ? `<div class="small unbilled-tag">${j.unbilled_reason === 'zero_invoice' ? 'Only a $0 invoice' : 'No invoice'}</div>` : ''}</td><td data-label="Appointment">${j.scheduled_start ? j.scheduled_start.replace('T', ' ') : '<span class="muted">In queue</span>'}${j.work_date && ['work_asc', 'work_desc'].includes(lc.sort) ? '<div class="small muted">Work date: ' + esc(j.work_date) + '</div>' : ''}</td><td data-label="Tech" title="${esc(j.tech || '')}">${esc(j.tech ? shortTech({ name: j.tech, nickname: j.tech_nickname }) : '—')}</td><td data-label="Status">${pill(j.status)}</td></tr>`).join('') || '<tr><td colspan=6 class="muted">No jobs</td></tr>'}</table>
     ${f === 'unbilled' ? '<p class="small muted unbilled-help">Completed jobs with no invoice, or only $0 invoices (void invoices are ignored). Open one and add the invoice.</p>' : ''}
     </div>${data.pages > 1 ? pager : ''}`, _rt)) return;
-  $('#jq').onsubmit = e => { e.preventDefault(); location.hash = `#/jobs?f=${f}&q=${encodeURIComponent(e.target.q.value)}${jobLabelFilter ? '&label=' + encodeURIComponent(jobLabelFilter) : ''}`; };
+  $('#jq').onsubmit = e => { e.preventDefault(); location.hash = changeHash({q:e.target.q.value.trim(),page:''}); };
+  $('#extra-jobs').onsubmit=e=>{e.preventDefault();location.hash=changeHash({...Object.fromEntries(new FormData(e.target)),page:''});};
   $('#jobs-label-filter').onchange = e => { location.hash = changeHash({ label: e.target.value, page: '' }); };
   lc.bind();
   document.querySelectorAll('tr[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) location.hash = `#/jobs/${r.dataset.go}`; });
@@ -2496,9 +2551,6 @@ function settingsPage() {
   <button type="button" class="btn ghost sm" id="clear-drafts-settings">Clear drafts on this device</button></div>
   <div class="card"><h2>Schedule privacy</h2>
   <label><input type="checkbox" id="show-codes" ${sessionStorage.showDispatchCodes === 'yes' ? 'checked' : ''}> Show access codes on schedule cards in this tab</label></div>${ME?.role === 'admin' ? `<div class="card backup-card"><h2>Sanitized data export</h2><p class="small muted">CSV and JSON records for review. Credentials and some linked records are omitted; this is not a complete recovery backup. Protect customer information.</p><button class="btn blue" id="dl-backup">Download export</button></div>` : ''}${ME?.role==='admin'?'<div class="card"><h2>Job access & permissions</h2><p class="small muted">Configure fields, note labels and team-wide job visibility.</p><button class="btn" id="access-settings">Customize access</button></div>':''}<div class="card layout-card"><h2>Display layout <span class="layout-pill">${activeLayout() === 'new' ? 'New' : 'Classic'}</span></h2><p class="small muted">Switch between the redesigned layout (New) and the classic v40.31.0 layout (Classic). All fixes and Access &amp; contacts work in both.</p>${ME?.role === 'admin' ? `<div class="row" style="margin-bottom:8px"><label>Company default <select id="ui-layout-company"><option value="new" ${companyLayout() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${companyLayout() === 'classic' ? 'selected' : ''}>Classic</option></select></label><button class="btn sm" id="ui-layout-save">Save default</button></div>` : ''}<div class="row"><label>This device <select id="ui-layout-device"><option value="" ${!userLayoutPref() ? 'selected' : ''}>Company default (${companyLayout() === 'new' ? 'New' : 'Classic'})</option><option value="new" ${userLayoutPref() === 'new' ? 'selected' : ''}>New</option><option value="classic" ${userLayoutPref() === 'classic' ? 'selected' : ''}>Classic</option></select></label></div></div><div class="grid g2">${items.map(([h, i, t, d]) => `<a class="card setcard" href="${h}"><span class="ico">${i}</span><div><b>${t}</b><div class="muted">${d}</div></div></a>`).join('')}</div>`, _rt)) return;
-  const settings = [...document.querySelectorAll('#app > .card, #app .setcard')];
-  const backup = $('#app .backup-card');
-  if (backup) $('#app').append(backup);
   $('#trust-drafts').onchange = e => {
     const el = e.target;
     if (!confirm('Changing this setting clears existing drafts. Continue?')) { el.checked = !el.checked; return; }
@@ -2510,11 +2562,8 @@ function settingsPage() {
     drafts.clear(); customerDraft = null; toast('Drafts cleared');
   });
   $('#show-codes').onchange = e => sessionStorage.showDispatchCodes = e.target.checked ? 'yes' : 'no';
-  $('#find-setting').oninput = e => {
-    const query = e.target.value.trim().toLowerCase();
-    for (const card of settings) card.hidden = !card.textContent.toLowerCase().includes(query);
-    $('#no-settings').hidden = settings.some(card => !card.hidden);
-  };
+  officeSettings({el:$('#app'),company:ME.business,esc,api,admin:ME.role==='admin',
+    update:config=>{ME.business=config;applyBusiness();}});
   $('#access-settings')?.addEventListener('click',openAccessConfig);
   $('#ui-layout-save')?.addEventListener('click', async () => {
     const layout = $('#ui-layout-company').value;
@@ -2567,7 +2616,7 @@ function serviceAddressPickerHtml(c, preselect) {
     </label>
     ${noMain}
     <div id="jf-newloc" class="f" style="margin-top:8px;${sel === 'new' ? '' : 'display:none'}">
-      ${addrGridHtml({ names: { street: 'new_address', unit: 'new_unit', city: 'new_city', state: 'new_state', zip: 'new_zip' }, values: { city: c.billing_city || (main && main.city) || 'Tucson', state: c.billing_state || (main && main.state) || 'AZ', zip: c.billing_zip || (main && main.zip) || '' }, streetExtra: 'placeholder="e.g. 1234 E Main St"' })}
+      ${addrGridHtml({ names: { street: 'new_address', unit: 'new_unit', city: 'new_city', state: 'new_state', zip: 'new_zip' }, values: { city: c.billing_city || (main && main.city) || ME.business.city, state: c.billing_state || (main && main.state) || ME.business.state, zip: c.billing_zip || (main && main.zip) || '' }, streetExtra: 'placeholder="e.g. 1234 E Main St"' })}
       <label>Property name (optional)<input name="new_label" placeholder="e.g. Sunset Villas"></label>
     </div>
   </div>`;
@@ -2601,7 +2650,7 @@ function jobLocationFields(b) {
   const pick = b.locpick || 'main';
   if (pick === 'new') {
     if (!String(b.new_address || '').trim()) { toast('Enter the street for the new service location.'); return null; }
-    return { new_location: { address: b.new_address, unit: b.new_unit, city: b.new_city, state: b.new_state || 'AZ', zip: b.new_zip, label: b.new_label } };
+    return { new_location: { address: b.new_address, unit: b.new_unit, city: b.new_city, state: b.new_state || ME.business.state, zip: b.new_zip, label: b.new_label } };
   }
   if (pick === 'main' || pick === '') return { use_main: true };
   return { location_id: +pick };
@@ -2614,7 +2663,7 @@ async function newJob() {
   const preCust = p.get('customer_id') || (custs[0] && custs[0].id) || '';
   const preLoc = p.get('location_id') || '';
   if (!setApp(`<h1>New service request</h1><div id="dup"></div><div class="card"><form id="jf" class="f">
-    <label>Customer<select name="customer_id" id="jf-cust" required>${custs.map(c => `<option value="${c.id}" ${preCust == c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><a href="#/customers/new?return=request">+ New customer (not in the list)</a></label>
+    <label>Customer<select name="customer_id" id="jf-cust" required>${custs.map(c => `<option value="${c.id}" ${preCust == c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><a href="#/customers/new?return=request&amp;quick=1">+ New customer (not in the list)</a></label>
     <div id="jf-loc" class="svc-host" style="grid-column:1/-1"></div>
     <label>Type<select name="label">${jobTypeOptions()}</select></label>
     <label style="grid-column:1/-1">Initial call notes (what the customer needs)<textarea name="summary" required placeholder="What they need, and anything they said on the call"></textarea></label>
@@ -2897,7 +2946,7 @@ function showDraft(d, jobId) {
 async function techView() {
   const _rt = ROUTE_GEN;
   const [sch, clock] = await Promise.all([
-    api(`/schedule?date=${today()}`).catch(() => ({ techs: [] })),
+    api(`/schedule?date=${today()}`).catch(() => null),
     api('/time/status').catch(e => ({ unavailable: true, error: e.message || 'unavailable', clocked_in: false, today_minutes: 0 })),
   ]);
   if (stale(_rt)) return;
@@ -2916,37 +2965,41 @@ async function techView() {
   const banners = `<div id="offline-status-banner">${queueBannerHtml()}</div>
   ${prompts.map(j => `<div class="banner">🧾 <b>${esc(j.job_no || ('Job #' + j.id))}</b> is complete. <a href="#/jobs/${j.id}">Dictate the invoice →</a></div>`).join('')}`;
   const fullAddr = j => { const a = String(withUnit(j.address || '', j.unit || '')).trim(); return a ? (j.city ? `${a}, ${j.city}` : a) : ''; };
+  const unfinished = mine.filter(j=>(j.visit_status || j.status)!=='complete');
+  const next = unfinished.find(j=>['at_job','en_route'].includes(j.visit_status || j.status)) || unfinished[0];
+  const progress = sch ? `<section class="day-progress"><div class="row"><strong>${mine.length-unfinished.length} of ${mine.length} visits complete</strong>${next?`<a href="#/jobs/${next.id}">Open next visit →</a>`:''}</div><progress aria-label="Completed visits" max="${mine.length||1}" value="${mine.length-unfinished.length}"></progress></section>` : '<p class="banner" role="alert">Schedule unavailable. <button class="btn ghost sm" id="retry-day">Retry</button></p>';
   const phoneCards = mine.map(j => {
     const addr = fullAddr(j), nav = routeUrl(j);
     const cust = String(j.customer || j.customer_name || '').trim() || j.job_no || ('Job #' + j.id);
-    return `<article class="tj tj-phone">
+    return `<article class="tj tj-phone${j===next?' my-next':''}">
     <a class="tj-head" href="#/jobs/${j.id}">
       <div class="tj-time">${hm(j.scheduled_start) || '—'}${j.scheduled_end ? '–' + hm(j.scheduled_end) : ''}</div>
-      <div class="tj-meta">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} ${typeLbl(j)} ${pill(j.status || 'idle')} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
+      <div class="tj-meta"><b class="jn">${esc(j.job_no)}</b> ${visitTag(j)}${visitTypeTag(j)} ${j.visit_type && j.visit_type===jobTypeKey(j)?'':typeLbl(j)} ${pill(j.status || 'idle')} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
       <h2>${esc(cust)}</h2>
       ${j.summary ? `<div class="tj-sum">${esc(j.summary)}</div>` : ''}
     </a>
     ${addr ? `<div class="addr-row">${nav ? `<a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a>` : `<span class="muted small">${esc(addr)}</span>`}</div>` : ''}
     ${phoneAccessChip(j)}
     ${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}
-    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
+    ${j.actual_start ? `<div class="small muted">Actual ${actualClock(j.actual_start)}${j.actual_end ? '–' + actualClock(j.actual_end) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
     ${phoneActionGrid(j, { schedule: true })}
     ${ME.operations_modules?.inventory !== false ? `<a class="btn ghost stock-job-link" href="#/inventory?job=${j.id}">Record parts used</a>` : ''}
   </article>`;
-  }).join('') || '<p class="muted">No jobs today.</p>';
+  }).join('') || (sch ? '<p class="muted">No jobs today.</p>' : '');
   const deskCards = mine.map(j => {
     const addr = fullAddr(j), nav = routeUrl(j);
     return `<div class="tj"><div class="row">${jn(j)} ${visitTag(j)}${visitTypeTag(j)} <b>${hm(j.scheduled_start) || '—'}${j.scheduled_end ? '–' + hm(j.scheduled_end) : ''}</b><span class="sp"></span>${pill(j.status || 'idle')}</div>
     <div class="small">${typeLbl(j)} ${j.confirmed ? '' : '<span class="pill pend">Not confirmed</span>'}</div>
     <h2>${esc(j.summary || j.job_no || ('Job #' + j.id))}</h2><div>${esc(j.customer || j.customer_name || '')}</div>${addr ? `<div class="small">${nav ? `<a class="addr-nav" target="_blank" rel="noopener" href="${esc(nav)}">🧭 ${esc(addr)}</a>` : esc(addr)}</div>` : ''}${schedulePhoneHtml(j) ? '<div class="small">' + schedulePhoneHtml(j) + '</div>' : ''}${accessHtml(j)}
-    ${j.actual_start ? `<div class="small muted">Actual ${hm(fmtLocal(j.actual_start))}${j.actual_end ? '–' + hm(fmtLocal(j.actual_end)) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
+    ${j.actual_start ? `<div class="small muted">Actual ${actualClock(j.actual_start)}${j.actual_end ? '–' + actualClock(j.actual_end) + ' · ' + mins(j.job_time_min || 0) : ' (running)'}</div>` : ''}
     <div class="tbtns">${['en_route', 'at_job', 'complete'].map(st => `<button class="btn ${st === 'complete' ? 'ok' : st === 'at_job' ? 'amber' : 'blue'}" data-job="${j.id}" data-visit="${j.visit_id || ''}" data-st="${st}" ${j.status === st || j.status === 'complete' ? 'disabled' : ''}>${TECH[st]}</button>`).join('')}</div>
     <div class="row" style="margin-top:10px"><a href="#/jobs/${j.id}">Notes, parts, photos, invoice →</a></div></div>`;
-  }).join('') || '<p>No jobs today.</p>';
+  }).join('') || (sch ? '<p>No jobs today.</p>' : '');
   if (!setApp(isPhone()
-    ? `<h1 class="ph-day">Today · ${today()}</h1>${clockCard}${banners}${phoneCards}`
-    : `<h1>My day · ${today()}</h1>${clockCard}${banners}${deskCards}`, _rt)) return;
+    ? `<h1 class="ph-day">${fmtLongDate(today())}</h1>${clockCard}${progress}${banners}${phoneCards}`
+    : `<h1>My day · ${today()}</h1>${clockCard}${progress}${banners}${deskCards}`, _rt)) return;
   refreshQueueBanner();
+  $('#retry-day')?.addEventListener('click',route);
   if($('#clk'))$('#clk').onclick = async () => {
     const pos = await getPos();
     try { await post('/time/clock', { action: clock.clocked_in ? 'out' : 'in', ...(pos || {}) }); toast(clock.clocked_in ? 'Clocked out' : 'Clocked in'); route(); } catch (e) { toast(e.message); } };
@@ -2990,8 +3043,8 @@ async function proposals() {
 function proposalSigHtml(d) {
   const s = d.signature;
   if (!s) return ['final', 'sent'].includes(d.status) ? '<div class="sigbox noprint"><b>Customer signature</b><p class="small muted">Not signed yet. Tap “Sign now” to have the customer sign on this phone, or send the proposal so they can sign from the link.</p></div>' : '';
-  const when = new Date(s.signed_at).toLocaleString('en-US', { timeZone: 'America/Phoenix', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-  return `<div class="sigbox"><b>Signed by customer</b>${s.png ? `<div><img class="sigimg" alt="Customer signature" src="${esc(s.png)}"></div>` : ''}<div><b>${esc(s.name)}</b></div><div class="small muted">${esc(when)} (Arizona time) · ${s.method === 'tech_phone' ? 'signed on ' + esc((s.captured_by || 'staff').split('@')[0]) + '’s device' : 'signed from the customer link'}</div></div>`;
+  const when = new Date(s.signed_at).toLocaleString('en-US', { timeZone: clockZone(), month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `<div class="sigbox"><b>Signed by customer</b>${s.png ? `<div><img class="sigimg" alt="Customer signature" src="${esc(s.png)}"></div>` : ''}<div><b>${esc(s.name)}</b></div><div class="small muted">${esc(when)} (${esc(clockZone())}) · ${s.method === 'tech_phone' ? 'signed on ' + esc((s.captured_by || 'staff').split('@')[0]) + '’s device' : 'signed from the customer link'}</div></div>`;
 }
 /** Full-screen signature pad. Posts the drawn PNG, vector strokes, typed name and agreement. */
 function openSignaturePad(d, onDone) {
@@ -3050,9 +3103,9 @@ async function documents() {
   const rows = data.items || [];
   const pager = lc.pager(data, 'documents');
   if (!setApp(`<div class="row"><h1>Invoices</h1><span class="sp"></span>${ME.role === 'admin' ? '<button class="btn red big" id="start-invoice">+ New invoice</button>' : ''}</div>
-  <form class="row cust-search" id="dq-form" style="margin-bottom:8px"><input id="dq" type="search" placeholder="Search customer, invoice # or job #" value="${esc(q)}" style="flex:1"><button class="btn">Search</button>${q ? `<a class="btn ghost" href="#/documents?f=${esc(f)}">Clear</a>` : ''}</form>
-  <div class="row chips-wrap" style="margin-bottom:8px">${Object.entries(groups).map(([k, [t]]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/documents?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
-  <div class="row chips-wrap" style="margin-bottom:12px"><span class="small muted">Days past due</span>${Object.entries(aging).map(([k, t]) => `<a class="qchip ${f === k ? 'on' : ''}" href="#/documents?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
+  <form class="row cust-search" id="dq-form" style="margin-bottom:8px"><input id="dq" type="search" placeholder="Search customer, invoice # or job #" value="${esc(q)}" style="flex:1"><button class="btn">Search</button>${q ? `<a class="btn ghost" href="${esc(changeHash({q:'',page:''}))}">Clear</a>` : ''}</form>
+  <div class="row chips-wrap" style="margin-bottom:8px">${Object.entries(groups).map(([k, [t]]) => `<a class="qchip ${f === k ? 'on' : ''}" href="${esc(changeHash({f:k,page:''}))}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div>
+  <details class="aging-filters" ${!isPhone()||f.startsWith('overdue')?'open':''}><summary>Days past due</summary><div class="row chips-wrap">${Object.entries(aging).map(([k, t]) => `<a class="qchip ${f === k ? 'on' : ''}" href="${esc(changeHash({f:k,page:''}))}">${t} (${data.counts?.[k] || 0})</a>`).join('')}</div></details>
   ${lc.html(data.date_range)}<p class="small muted lc-summary">Filtered total: <b>${money(data.totals?.total)}</b> · Balance owed: <b>${money(data.totals?.balance)}</b></p>${pager}
   <div class="card"><table class="sl"><tr><th>Number</th><th>Customer</th><th>Job</th><th>Status</th><th>QuickBooks</th><th class="right">Total</th><th class="right">Balance</th></tr>
   ${rows.map(d => `<tr data-go="${d.id}"><td><a href="#/documents/${d.id}"><b>${d.number}</b></a> <span class="small muted">${d.kind === 'estimate' ? 'proposal' : 'invoice'}</span>${d.invoice_name ? `<div class="small"><b>${esc(d.invoice_name)}</b></div>` : ''}${d.wex_number ? `<div class="small muted">WEX ${esc(d.wex_number)}</div>` : ''}</td><td>${esc(d.customer)}${d.tech ? `<div class="small muted">Tech: ${esc(d.tech)}</div>` : ''}</td><td data-label="Job">${d.job_id ? jn({ id: d.job_id, job_no: d.job_no }) : '<span class="muted">—</span>'}</td><td><span class="pill d-${d.status}">${esc(d.display_status || d.status)}</span>${d.overdue ? ` <span class="pill d-overdue" title="Due ${esc(d.due_date)}">Overdue ${d.days_overdue}d</span>` : d.due_date && d.kind === 'invoice' && ['final', 'sent', 'partial'].includes(d.status) ? `<div class="small muted">Due ${esc(d.due_date)}</div>` : ''}</td><td class="small">${d.qb_id ? 'synced' : d.qb_exported_at ? 'exported' : ''}</td><td class="right"><b>${money(d.total ?? d.subtotal)}</b></td><td class="right">${d.kind === 'invoice' && !['draft', 'void'].includes(d.status) ? (d.balance > 0 ? `<b>${money(d.balance)}</b>` : '<span class="muted">—</span>') : ''}</td></tr>`).join('') || '<tr><td colspan=6 class="muted">Nothing here</td></tr>'}</table>
@@ -3083,7 +3136,7 @@ async function docView(id) {
   const canConvert = d.kind === 'estimate' && ME.type !== 'agent' && (admin ? ['final', 'sent', 'accepted'].includes(d.status) : (ME.role === 'tech' && d.status === 'accepted' && !!d.signature && !!d.job_id)) && !(d.converted_to || []).some(x => x.status !== 'void');
   const canPay = admin && inv && ['final', 'sent', 'partial'].includes(d.status) && t.balance > 0;
   const lbl = s => s === 'sent' ? 'Present / send' : s === 'paid' ? 'Pay balance in full' : s === 'accepted' ? 'Mark accepted' : 'Mark ' + s;
-  const cardPct = t.card_surcharge_pct || 5;
+  const cardPct = d.card_rate ?? t.card_surcharge_pct ?? 5;
   const isTech = ME.role === 'tech';
   const lineMeta = l => { const bits = [l.price_book_id ? `Price book${l.book_item && l.book_item !== l.name ? ': ' + esc(l.book_item) : ''}` : '', l.price_tier === 'lower' ? 'Plan/cash price' : '', l.manual_price && !l.price_book_id ? '<span class="chip noprint">Manual price</span>' : ''].filter(Boolean); return bits.length ? `<div class="small muted lc-meta">${bits.join(' · ')}</div>` : ''; };
   const lineCard = l => {
@@ -3117,7 +3170,7 @@ async function docView(id) {
         <label>Discount<input id="dv" type="number" step="0.01" min="0" value="${d.discount_value || ''}" inputmode="decimal"></label>
         <label>Pay method<select id="pm"><option value="">—</option>${['check', 'cash', 'card', 'plan'].map(m => `<option ${d.pay_method === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
         <button class="btn ghost sm" id="taxs" type="button">Save Progress</button></div>
-      <p class="small muted noprint">Checks pay regular price; cards add 5%; cash and plan customers get the lower price. Tax applies to taxable lines after the discount.</p>` : '';
+      <p class="small muted noprint">Checks pay regular price. Cards add ${esc(cardPct)}%. Cash and plan customers get the lower price. Tax applies to taxable lines after the discount.</p>` : '';
     const noun = inv ? 'invoice' : 'proposal';
     const canDeleteDraft = ME.type !== 'agent' && !hasPay && ['draft', 'pending_approval'].includes(d.status) && (admin || (isTech && d.status === 'draft' && !!d.job_id && d.created_by === 'user:' + ME.email));
     const canPresent = admin && (inv ? ['final', 'sent', 'partial', 'paid'].includes(d.status) : ['final', 'sent', 'accepted'].includes(d.status));
@@ -3125,7 +3178,8 @@ async function docView(id) {
     const invBack = (d.job_id && isPhone()) ? `<a href="#/jobs/${d.job_id}" class="btn ghost sm">← Job</a>` : `<a href="#/documents" class="btn ghost sm">← Invoices</a>`;
   if (!setApp(`<div class="row noprint" style="max-width:820px;margin:0 auto 10px">${invBack}<span class="pill d-${d.status}">${esc(d.display_status)}</span><span class="sp"></span>
     ${draft && admin ? '<button class="btn red big" id="fin">Finalize (office)</button>' : draft && d.kind === 'estimate' && ME.role === 'tech' ? '<button class="btn red big" id="fin">Finalize proposal</button>' : ''}${admin ? marks.map((s, i) => `<button class="btn ${i === 0 && !draft ? 'red big' : 'ghost sm'}" data-mark="${s}">${lbl(s)}</button>`).join('') : ''}${admin && d.pay?.can_link ? '<button class="btn sm" id="pay-top" type="button">💳 Pay by card</button>' : ''}${canSign ? '<button class="btn red big" id="sign-now" type="button">✍ Sign now</button>' : ''}${canConvert ? '<button class="btn red" id="conv">Convert to invoice</button>' : ''}<button class="btn red" onclick="print()">Print / PDF</button>${canDeleteDraft ? `<button class="btn ghost sm danger" id="del-doc" type="button">Delete draft</button>` : ''}</div>
-  ${draft ? '<div class="banner noprint" style="max-width:820px;margin:0 auto 10px">Draft: assistants and the tech can edit lines and Save Progress. Totals are always calculated by the server. Finalizing, presenting, collecting payment and QuickBooks export belong to the office. Customer notify is off.</div>' : ''}
+  ${draft ? `<div class="draft-strip noprint"><div><b>Draft ${noun}</b><span id="draft-state" role="status">Customer notifications are off.</span></div>
+    <div><span>Current total</span><b id="draft-total">${money(t.total)}</b></div></div>` : ''}
   <div class="doc"><div class="hd"><div><img src="${BASE}/${BRAND.logo}" alt="${esc(BRAND.companyName)}"><div class="small">${esc(BRAND.companyName)}${BRAND.contactLine ? " · " + esc(BRAND.contactLine) : ""}</div></div>
     <div class="right"><div style="font-size:24px;font-weight:800;text-transform:uppercase">${d.kind === 'estimate' ? 'Proposal' : 'Invoice'}</div><div><b>${esc(d.number)}</b></div>${d.wex_number ? `<div class="small muted">WEX ${esc(d.wex_number)}</div>` : ''}<div class="small muted">${fmtAt(d.created_at)}</div><div class="small"><b>${esc(d.display_status)}</b></div>
       ${d.source_document ? `<div class="small muted noprint">From <a href="#/documents/${d.source_document.id}">${esc(d.source_document.number)}</a></div>` : ''}${(d.converted_to || []).map(x => `<div class="small muted noprint">Converted to <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join('')}</div></div>
@@ -3152,7 +3206,7 @@ async function docView(id) {
       ${draft ? '<p class="small muted">Finalize the invoice before recording a payment.</p>' : ''}</div>` : ''}
     <div class="noprint history-card">${historyFold(d.history)}</div></div>`, _rt)) return;
 
-  const liveDoc = () => ({ tax_rate: +($('#tax')?.value ?? d.tax_rate), tax_exempt: $('#taxex')?.checked ? 1 : 0, discount_type: $('#dt')?.value || d.discount_type, discount_value: +($('#dv')?.value || d.discount_value || 0), pay_method: $('#pm')?.value || d.pay_method });
+  const liveDoc = () => ({ tax_rate: +($('#tax')?.value ?? d.tax_rate), tax_exempt: $('#taxex')?.checked ? 1 : 0, discount_type: $('#dt')?.value || d.discount_type, discount_value: +($('#dv')?.value ?? d.discount_value ?? 0), pay_method: $('#pm')?.value || d.pay_method });
   const refreshLive = () => {
     document.querySelectorAll('.linecard[data-line]').forEach(card => {
       const qty = +card.querySelector('[data-lq]')?.value || 0, price = Number(card.querySelector('[data-lp]')?.value ?? card.dataset.price ?? 0);
@@ -3164,6 +3218,7 @@ async function docView(id) {
       unit_price: Number(card.querySelector('[data-lp]')?.value ?? card.dataset.price ?? 0),
       taxable: card.dataset.taxable === undefined ? 1 : +card.dataset.taxable
     })), liveDoc(), cardPct, t.paid || 0);
+    if ($('#draft-total')) $('#draft-total').textContent=money(tot.total);
     const wrap = $('#inv-tot');
     if (wrap) wrap.outerHTML = invoiceTotalsHtml(tot, liveDoc(), inv);
     const stick = $('#inv-stick');
@@ -3339,7 +3394,13 @@ async function docView(id) {
       back.close();
     };
     bindFoot(); paintAll(); fill(); qIn.focus();
-    if (prior?.length) toast('Selection restored. Check for already saved lines.');
+    if (prior?.length) {
+      const restored=document.createElement('p');
+      restored.className='small';
+      restored.setAttribute('role','status');
+      restored.textContent='Selection restored. Check saved lines before adding items.';
+      $b('.pbm-search').after(restored);
+    }
   };
   document.querySelectorAll('[data-addopen]').forEach(b => b.addEventListener('click', openAddSheet));
 
@@ -3356,7 +3417,11 @@ async function docView(id) {
   notice.role = 'status';
   notice.hidden = true;
   progressButton?.after(notice);
-  const report = message => { notice.hidden = false; notice.textContent = message; };
+  const report = message => {
+    notice.hidden = false;
+    notice.textContent = message;
+    if ($('#draft-state')) $('#draft-state').textContent=message;
+  };
   if (progressButton) {
     const restored = progress.read();
     if (restored) {
@@ -3372,12 +3437,23 @@ async function docView(id) {
       report('Unsaved changes');
     });
   }
+  let finalizing = false;
   const finalizeInv = async () => {
+    if (finalizing) return;
+    if (drafts.draft('items:' + id).read()?.length) {
+      openAddSheet();
+      return;
+    }
     if (pendingLines.size || (progressButton && progress.read())) {
       toast('Save outstanding edits before finalizing.');
       return;
     }
-    if (confirm('Finalize this invoice? It becomes exportable to QuickBooks.')) { await post(`/documents/${id}/finalize`); route(); } };
+    if (!confirm(inv ? 'Finalize this invoice? It becomes exportable to QuickBooks.' : 'Finalize this proposal?')) return;
+    finalizing=true;
+    try { await post(`/documents/${id}/finalize`); route(); }
+    catch(err){toast(err.message);}
+    finally {finalizing=false;}
+  };
   $('#fin')?.addEventListener('click', finalizeInv);
   const bindStick = () => {
     $('#fin-phone')?.addEventListener('click', async () => {
@@ -3600,7 +3676,7 @@ async function timePage() {
   const timeTotals = s.techs.reduce((o, t) => ({ worked: o.worked + (+t.worked_min || 0), job: o.job + (+t.job_min || 0), other: o.other + (+t.other_min || 0), jobs: o.jobs + (+t.jobs || 0) }), { worked: 0, job: 0, other: 0, jobs: 0 });
   if (!setApp(`<div class="row"><h1>Time clock</h1><span class="sp"></span><label class="inl">Single day <input type="date" id="td" value="${esc(date)}"></label></div>
     ${lc.html(s.date_range)}
-    <div class="card"><table><tr><th>Tech</th><th>Clocked</th><th>Hours</th><th>Job time</th><th>Other (drive/shop)</th><th>Jobs</th><th>Punches</th></tr>${s.techs.map(t => `<tr><td>${esc(t.name)}</td><td>${t.clocked_in ? '🟢 in' : '⚪ out'}</td><td>${mins(t.worked_min)}</td><td>${mins(t.job_min)}</td><td>${mins(t.other_min)}</td><td>${t.jobs}</td><td class="small">${t.punches.map(p => `${p.type} ${hm(fmtLocal(p.at))}${p.source === 'office' ? '*' : ''}`).join(' · ')}</td></tr>`).join('')}</table>
+    <div class="card"><table><tr><th>Tech</th><th>Clocked</th><th>Hours</th><th>Job time</th><th>Other (drive/shop)</th><th>Jobs</th><th>Punches</th></tr>${s.techs.map(t => `<tr><td>${esc(t.name)}</td><td>${t.clocked_in ? '🟢 in' : '⚪ out'}</td><td>${mins(t.worked_min)}</td><td>${mins(t.job_min)}</td><td>${mins(t.other_min)}</td><td>${t.jobs}</td><td class="small">${t.punches.map(p => `${p.type} ${actualClock(p.at)}${p.source === 'office' ? '*' : ''}`).join(' · ')}</td></tr>`).join('')}</table>
   <p class="small lc-summary">${s.date_range?.active ? 'Selected date range' : esc(s.date)}: <b>${mins(timeTotals.worked) || '0m'}</b> total hours · ${mins(timeTotals.job) || '0m'} job time · ${mins(timeTotals.other) || '0m'} other · ${timeTotals.jobs} jobs</p>
     <p class="small muted">Hours come from punches; job time from Actual start/end. Status changes never edit punches. * = entered by the office with a reason.</p></div>
   <div class="card" style="margin-top:14px"><h2>Settings</h2><label class="row" style="flex-direction:row;font-weight:400"><input type="checkbox" id="gf" ${me.require_shop_geofence ? 'checked' : ''}> Require the shop geofence to clock in/out (radius is set on the GPS automation page)</label></div>`, _rt)) return;
@@ -3953,7 +4029,7 @@ async function customers() {
   const moneyCell = n => (+n || 0) > 0.004 ? money(n) : '<span class="muted">—</span>';
   const openLine = c => `Open: ${c.open_jobs || 0} jobs · ${c.open_proposals || 0} proposals · ${c.unpaid_invoices || 0} invoices · ${(+c.unpaid_balance || 0) > 0.004 ? money(c.unpaid_balance) : '$0'} balance`;
   const lifeLine = c => `Lifetime: ${c.total_jobs || 0} jobs · ${c.total_invoices || 0} invoices · ${money(c.total_billed || 0)} billed`;
-  if (!setApp(`<div class="row"><h1>Customers</h1><span class="sp"></span><a class="btn red big" href="#/customers/new">+ New customer</a></div>
+  if (!setApp(`<div class="row"><h1>Customers</h1><span class="sp"></span><a class="btn ghost" href="#/customers/new?quick=1">Quick add</a><a class="btn red big" href="#/customers/new">+ New customer</a></div>
   <form id="cs" class="row cust-search" style="margin-bottom:12px"><input name="q" type="search" value="${esc(q)}" placeholder="Search name, phone, address, equipment serial, tag…" autocomplete="off" autofocus><button class="btn">Search</button>${q || letter ? `<a class="btn ghost cust-clear" href="#/customers${limit !== 50 ? '?limit=' + limit : ''}">Clear</a>` : ''}</form>
   ${lc.html()}
   ${pager}
@@ -3995,7 +4071,9 @@ window.addEventListener('beforeunload', e => {
 });
 async function newCustomer() {
   const _rt = ROUTE_GEN;
-  if (!setApp(`<h1>New customer</h1>
+  const quick = qs().get('quick')==='1';
+  if (!setApp(`<div class="row"><h1>New customer</h1><span class="sp"></span>
+  ${quick?'<button type="button" id="more-customer" aria-expanded="false" class="btn ghost">More details</button>':''}</div>
   <div id="draft-info" class="row" hidden><span>Draft in progress</span>
   <button type="button" class="btn ghost" id="discard-customer">Discard draft</button></div>
   <p role="alert" tabindex="-1" id="customer-error" hidden></p><div class="card"><form class="f" id="cf">
@@ -4007,18 +4085,19 @@ async function newCustomer() {
       <div class="addr-grid" data-addr-suggest>
         <label class="addr-street">Street<input name="address" data-addr-field="street" autocomplete="off" placeholder="e.g. 1234 E Main St"></label>
         <label class="addr-unit">Unit / Ste #<input name="unit" data-addr-field="unit" autocomplete="off" placeholder="Apt / Unit / Ste #"></label>
-        <label>City<input name="city" data-addr-field="city" value="Tucson" autocomplete="off"></label>
-        <label class="addr-st">State<input name="state" data-addr-field="state" value="AZ" autocomplete="off" maxlength="2"></label>
+        <label>City<input name="city" data-addr-field="city" value="${esc(ME.business.city)}" autocomplete="off"></label>
+        <label class="addr-st">State<input name="state" data-addr-field="state" value="${esc(ME.business.state)}" autocomplete="off" maxlength="2"></label>
         <label>ZIP<input name="zip" data-addr-field="zip" autocomplete="off" inputmode="numeric"></label>
       </div>
-      <div>${geoPickerHtml({ id: 'new-cust-map', compact: true })}</div>
+      <details id="pin-options"><summary>Billing map and geofence</summary>
+      ${geoPickerHtml({ id: 'new-cust-map', compact: true, radius: ME.business.radius })}</details>
       <label class="addr-same"><input type="checkbox" name="same_as_billing" id="cf-same" checked> Service address is the same as billing</label>
       <div id="cf-svc" class="addr-grid" data-addr-suggest hidden>
         <p class="small muted" style="grid-column:1/-1">The property we go to, if it's different from the billing address.</p>
         <label class="addr-street">Street<input name="svc_address" data-addr-field="street" autocomplete="off" placeholder="e.g. 1234 E Main St"></label>
         <label class="addr-unit">Unit#<input name="svc_unit" data-addr-field="unit" autocomplete="off" placeholder="Apt / Unit / Ste #"></label>
-        <label>City<input name="svc_city" data-addr-field="city" value="Tucson" autocomplete="off"></label>
-        <label class="addr-st">State<input name="svc_state" data-addr-field="state" value="AZ" autocomplete="off" maxlength="2"></label>
+        <label>City<input name="svc_city" data-addr-field="city" value="${esc(ME.business.city)}" autocomplete="off"></label>
+        <label class="addr-st">State<input name="svc_state" data-addr-field="state" value="${esc(ME.business.state)}" autocomplete="off" maxlength="2"></label>
         <label>ZIP<input name="svc_zip" data-addr-field="zip" autocomplete="off" inputmode="numeric"></label>
         <label class="addr-street">Property name (optional)<input name="svc_label" placeholder="e.g. Sunset Villas"></label>
       </div>
@@ -4034,6 +4113,18 @@ async function newCustomer() {
   }
   $('#cf-same').checked = draft.same ?? true;
   info.hidden = !customerDraft;
+  if (quick) {
+    const toggle=$('#more-customer');
+    const extras=['customer_type','email','preferred_payment','notes'].map(k=>form.elements[k]);
+    const expand=on=>{
+      toggle.setAttribute('aria-expanded',String(on));
+      toggle.textContent=on?'Fewer fields':'More details';
+      for(const item of extras) item.closest('label').hidden=!on;
+    };
+    expand(!!customerDraft);
+    toggle.onclick=()=>expand(toggle.getAttribute('aria-expanded')!=='true');
+    form.addEventListener('invalid',e=>{if(extras.includes(e.target)) expand(true);},true);
+  }
   function remember() {
     draft.values = { ...draft.values, ...Object.fromEntries(new FormData(form)) };
     draft.same = $('#cf-same').checked;
@@ -4059,7 +4150,16 @@ async function newCustomer() {
     customerDraft = null;
     newCustomer();
   };
-  mountPinMap($('#new-cust-map'), { addressOf: () => { const f = $('#cf'); return { address: f.address.value, city: f.city.value, state: f.state.value, zip: f.zip.value }; } });
+  const fold=$('#pin-options');
+  fold.ontoggle=()=>{
+    if(!fold.open) return;
+    const map=$('#new-cust-map'), fields=form.elements;
+    Object.assign(map.dataset,{lat:fields.lat.value,lng:fields.lng.value,radius:fields.geofence_radius_m.value});
+    mountPinMap(map, { addressOf: () => ({address:fields.address.value, city:fields.city.value,state:fields.state.value,zip:fields.zip.value}) });
+    map._map?.invalidateSize();
+  };
+  if(form.elements.lat.value || form.elements.lng.value) fold.open=true;
+  fold.addEventListener('invalid',()=>{fold.open=true;},true);
   bindAddressSuggest($('#cf'));
   const same = $('#cf-same'), svc = $('#cf-svc');
   const syncSame = () => { if (svc) svc.hidden = !(same && !same.checked); };
@@ -4082,14 +4182,15 @@ async function newCustomer() {
     form.inert = true;
     const fromRequest = qs().get('return') === 'request';
     if (!draft.createKey) { draft.createKey = crypto.randomUUID(); record.write({values:draft.values,same:draft.same,createKey:draft.createKey}); }
-    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || 'AZ', zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m, idempotency_key: draft.createKey };
+    const body = { name: b.name, customer_type: b.customer_type, phone: b.phone, email: b.email, preferred_payment: b.preferred_payment, address: b.address, unit: b.unit, city: b.city, state: b.state || ME.business.state, zip: b.zip, notes: b.notes, lat: b.lat, lng: b.lng, geofence_radius_m: b.geofence_radius_m, idempotency_key: draft.createKey };
     try {
-      if (!useSame) body.service_location = { address: b.svc_address, unit: b.svc_unit, city: b.svc_city, state: b.svc_state || 'AZ', zip: b.svc_zip, label: b.svc_label };
+      if (!useSame) body.service_location = { address: b.svc_address, unit: b.svc_unit, city: b.svc_city, state: b.svc_state || ME.business.state, zip: b.svc_zip, label: b.svc_label };
       const c = await createCustomerGuarded(body, draft.createKey);
       record.remove();
       customerDraft = null;
       if (c.geocode_warning) toast(c.geocode_warning);
-      if (form.isConnected) location.hash = fromRequest ? `#/jobs/new?customer_id=${c.id}` : `#/customers/${c.id}${c.geocode_warning ? '?tab=places' : ''}`;
+      const serviceId=!useSame && c.locations?.find(l=>Number(l.is_main)!==1)?.id;
+      if (form.isConnected) location.hash = fromRequest ? `#/jobs/new?customer_id=${c.id}${serviceId?'&location_id='+serviceId:''}` : `#/customers/${c.id}${c.geocode_warning ? '?tab=places' : ''}`;
       else toast('Customer saved');
     } catch (er) {
       if (!er.handled) draft.error = 'Save unconfirmed. Check Customers before retrying. ' + er.message;
@@ -4116,6 +4217,10 @@ async function customerDetail(id) {
   const cTel = c.phone || c.billing_phone || '';
   const nav = customerNavigateChoice(c);
   const cMapsUrl = nav.maps;
+  const mainAddress=c.locations?.find(l=>l.role==='main'||Number(l.is_main)===1);
+  const billingLine=c.billing_address
+    ? [withUnit(c.billing_address,c.billing_unit),c.billing_city,c.billing_state,c.billing_zip].filter(Boolean).join(', ')
+    : mainAddress && [withUnit(mainAddress.address,mainAddress.unit),mainAddress.city,mainAddress.state,mainAddress.zip].filter(Boolean).join(', ');
   const header = `${c.do_not_service ? `<div class="banner dnsb">⛔ DO NOT SERVICE — ${esc(c.alert_note || 'Check with the office before scheduling.')}</div>` : c.alert_note ? `<div class="banner warnb">⚠️ ${esc(c.alert_note)}</div>` : ''}
     <div class="ph-cust-actions noprint">
       <button type="button" class="pact pact-call pact-contacts" data-cp-customer="${id}" aria-haspopup="dialog">${ico('call', 26)}<span>Contacts</span></button>
@@ -4129,6 +4234,11 @@ async function customerDetail(id) {
       <div class="small muted" style="margin-top:4px">💲 ${esc(c.pricing_hint)}</div>
       ${(cTel || c.email || (c.tags || []).length) ? `<div class="cp-contact">${cTel ? `<a class="cptel" href="tel:${esc(telDigits(cTel))}">📞 ${esc(cTel)}</a>` : ''}${c.email ? `<a class="cpmail" href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}${(c.tags || []).map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}</div>
       <div class="cp-hactions"><a class="btn red big" href="#/jobs/new?customer_id=${id}">+ New Job</a>${cMapsUrl ? `<a class="btn ghost" target="_blank" rel="noopener" href="${esc(cMapsUrl)}">Navigate</a>` : ''}<button type="button" class="btn ghost cp-desk-btn" data-cp-customer="${id}" aria-haspopup="dialog">📞 Contacts</button><button type="button" class="btn ghost" id="cp-edit">Edit</button></div></div>
+    <div class="cp-locations">
+      <div><span>Billing address</span>${esc(billingLine || 'No billing address')}</div>
+      <div><span>${nav.source==='job'?'Open job destination':'Navigation destination'}</span>${esc(nav.maps ? new URL(nav.maps).searchParams.get('destination') : 'No destination')}</div>
+      <a href="#/customers/${id}?tab=places">Locations (${c.locations?.length || 0})</a>
+    </div>
     <div class="kpis">${fin ? `<div class="kpi ${c.balance_owed > 0 ? 'bad' : ''}"><span>Balance owed</span><b>${money(c.balance_owed)}</b>${c.billed_through_pm_balance ? `<small>+ ${money(c.billed_through_pm_balance)} billed through them</small>` : ''}${c.overdue_invoices ? `<small class="od-note">Overdue ${money(c.overdue_balance)} · ${c.overdue_invoices} invoice${c.overdue_invoices === 1 ? '' : 's'}</small>` : ''}</div><div class="kpi"><span>Lifetime value</span><b>${money(c.lifetime_value)}</b><small>${c.payments_count} payments</small></div>` : ''}
       <div class="kpi"><span>Open requests</span><b>${c.open_requests.length}</b></div></div>
     <details class="editfold" id="cust-info-fold"><summary>Customer info, address, tags &amp; alert (edit)</summary>
@@ -4219,7 +4329,7 @@ async function customerDetail(id) {
         <details class="cpl-edit"><summary class="btn ghost sm">Edit location</summary><div class="cpl-editbody">
           <label class="cpl-lab">Property name${ipv(`/locations/${l.id}`, 'label', locationPropertyName(l.label, l.address), 'class="ip" placeholder="e.g. Sunset Villas"')}</label>
           ${isMain(l) ? `<div class="cpl-ro-addr"><span class="cpl-lab-t">Main / billing address</span><div class="cpl-ro-val">${esc(addr || 'No address on file')}</div><button type="button" class="btn ghost sm cpl-editcust">Edit in Customer info</button><div class="small muted">The main address is the billing address, edited once in Customer info.</div></div>` : ''}
-          <div class="f">${isMain(l) ? '' : addrGridHtml({ ipvPath: `/locations/${l.id}`, values: { street: l.address, unit: l.unit, city: l.city || 'Tucson', state: l.state || 'AZ', zip: l.zip } })}${[['access_code', '🔑 Access code (gate / lockbox)'], ['gate_code', 'Gate code'], ['access_notes', 'Access notes'], ['property_type', 'Property type']].map(([f, t]) => `<label>${t}${ipv(`/locations/${l.id}`, f, l[f])}</label>`).join('')}</div>
+          <div class="f">${isMain(l) ? '' : addrGridHtml({ ipvPath: `/locations/${l.id}`, values: { street: l.address, unit: l.unit, city: l.city || ME.business.city, state: l.state || ME.business.state, zip: l.zip } })}${[['access_code', '🔑 Access code (gate / lockbox)'], ['gate_code', 'Gate code'], ['access_notes', 'Access notes'], ['property_type', 'Property type']].map(([f, t]) => `<label>${t}${ipv(`/locations/${l.id}`, f, l[f])}</label>`).join('')}</div>
         </div></details></div>
       <div class="cpl-eq"><div class="cpl-eq-h"><b>Equipment (${eqs.length})</b>${addEq(l)}</div>
         ${eqs.length ? `<div class="eqgrid cpe-grid">${eqs.map(eqCard).join('')}</div>` : '<p class="muted small cpl-none">No equipment recorded at this location</p>'}</div>
@@ -4230,7 +4340,7 @@ async function customerDetail(id) {
       return (mains.length ? `<div class="cpl-subh cpl-subh-main">Main location</div><div class="cpl-list cpl-main-list">${mains.map(locCard).join('')}</div>` : '') +
         (rest.length ? `${mains.length ? `<div class="cpl-subh">Service locations (${rest.length})</div>` : ''}` + `<div class="cpl-list">${rest.map(locCard).join('')}</div>` : ''); })() + +
       (unassigned.length ? `<div class="card loc cpl cpl-unassigned"><div class="cpl-head"><div class="cpl-title"><div class="cpl-name">Unassigned equipment</div><div class="small muted">Not linked to a location yet</div></div></div><div class="cpl-eq"><div class="eqgrid cpe-grid">${unassigned.map(eqCard).join('')}</div></div></div>` : '') +
-      `<details class="card cpl-newloc"><summary><b>+ Add service location</b></summary><form class="f" id="lf" style="margin-top:8px"><label>Property name<input name="label" placeholder="e.g. Sunset Villas"></label>${addrGridHtml({ streetRequired: true, values: { city: 'Tucson', state: 'AZ' } })}<label>Access code<input name="access_code"></label>
+      `<details class="card cpl-newloc"><summary><b>+ Add service location</b></summary><form class="f" id="lf" style="margin-top:8px"><label>Property name<input name="label" placeholder="e.g. Sunset Villas"></label>${addrGridHtml({ streetRequired: true, values: { city: ME.business.city, state: ME.business.state } })}<label>Access code<input name="access_code"></label>
       <div><button class="btn red">Add location</button></div></form></details>`;
     body.querySelectorAll('.cpl-editcust').forEach(b => b.onclick = () => { const f = $('#cust-info-fold'); if (!f) return; f.open = true; f.scrollIntoView({ behavior: 'smooth', block: 'start' }); const inp = f.querySelector('[data-f="billing_address"]'); if (inp) setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 350); });
     const lf = $('#lf');
@@ -4507,7 +4617,7 @@ async function truckMap() {
   clearInterval(mapTimer);
   const trucks = await api('/trucks/positions');
   const sample = trucks.some(t => t.sample);
-  if (!setApp(`<div class="row"><h1>Map</h1><span class="muted">Tucson · trucks and their current job</span><span class="sp"></span><span class="small muted" id="upd"></span></div>
+  if (!setApp(`<div class="row"><h1>Map</h1><span class="muted">${esc(ME.business.area || ME.business.city)} · trucks and their current job</span><span class="sp"></span><span class="small muted" id="upd"></span></div>
   ${sample ? '<div class="banner"><b>SAMPLE DATA.</b> These are made-up positions for demo. Live positions appear once Verizon Connect Reveal API keys are added (see GPS automation).</div>' : ''}
   <div class="grid" style="grid-template-columns:minmax(0,3fr) minmax(240px,1fr)"><div id="map"></div><div class="card" id="tl"></div></div>`, _rt)) return;
   const map = L.map('map').setView([32.2540, -110.9442], 11);
@@ -4521,7 +4631,7 @@ async function truckMap() {
       if (markers[t.truck_id]) markers[t.truck_id].setLatLng([t.lat, t.lng]).setPopupContent(html);
       else markers[t.truck_id] = L.marker([t.lat, t.lng], { icon: L.divIcon({ className: 'truck-icon', html: esc(t.name).replace('Truck ', 'T'), iconSize: [30, 26] }) }).addTo(map).bindPopup(html).bindTooltip(`${esc(t.name)}${t.sample ? ' · sample' : ''}`, { permanent: true, direction: 'top', offset: [0, -14] });
     }
-    $('#upd').textContent = 'Updated ' + new Date().toLocaleTimeString('en-US', { timeZone: 'America/Phoenix' }) + ' AZ · refreshes every 30 s';
+    $('#upd').textContent = 'Updated ' + clockText(clockZone()) + ' · refreshes every 30 s';
   };
   draw(trucks);
   mapTimer = setInterval(async () => { if (!location.hash.startsWith('#/map')) return clearInterval(mapTimer); draw(await api('/trucks/positions')); }, 30000);
@@ -4712,7 +4822,7 @@ async function activityPage() {
     return `${esc(l.entity || '')} ${l.entity_number ? esc(l.entity_number) : (l.entity_id ?? '')}`;
   };
   if (!setApp(`<div class="row"><h1>Activity log</h1></div>
-    <p class="muted small">Append-only record of creates, updates and deletes. Times are America/Phoenix. The app is currently open without login, so anonymous edits show as the demo admin — real user logins are needed for a meaningful “who.”</p>
+    <p class="muted small">Append-only record of creates, updates and deletes. Times shown in ${esc(clockZone())}.</p>
     <form class="card row filt" id="af" style="flex-wrap:wrap;gap:8px">
       <input name="q" value="${esc(q.get('q') || '')}" placeholder="Search">
       <input name="actor" value="${esc(q.get('actor') || '')}" placeholder="Who" size="14">
@@ -5299,7 +5409,7 @@ const TAGS = { job: ['🛠', 'Job'], visit: ['📅', 'Visit'], jobnote: ['📝',
 const tag = (k, label) => { const t = TAGS[k] || TAGS.note; return `<span class="tag tg-${k}"><span aria-hidden="true">${t[0]}</span> ${esc(label || t[1])}</span>`; };
 const noteTagKey = t => t === 'customer' ? 'custnote' : t === 'invoice' ? 'invnote' : (t === 'call' || t === 'initial_call') ? 'callnote' : 'jobnote';
 const noteTag = n => tag(noteTagKey(n.note_type || n.type), (n.note_type || n.type) === 'initial_call' ? 'Initial call' : ({ proposal: 'Proposal note', appointment: 'Appointment note' })[n.note_type || n.type]);
-const dayOf = iso => iso ? new Date(iso).toLocaleDateString('en-US', { timeZone: 'America/Phoenix', month: 'short', day: 'numeric' }) : '';
+const dayOf = iso => iso ? new Date(iso).toLocaleDateString('en-US', { timeZone: clockZone(), month: 'short', day: 'numeric' }) : '';
 const whoIs = s => { const w = String(s || '').replace(/^(user|agent):/, '').replace(/^ai-draft approved by /, 'AI draft, ').split('@')[0]; return w.replace(/\./g, ' ').replace(/\b\w/g, c => c.toUpperCase()); };
 const plural = (n, a, b) => `${n} ${n === 1 ? a : (b || a + 's')}`;
 // Long free text: 2 lines, tap to expand. Short key fields are never clamped.

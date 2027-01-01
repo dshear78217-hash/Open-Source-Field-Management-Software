@@ -1,5 +1,6 @@
+import { business } from './business.js';
 import { reconcileDocumentStock, reconcileJobStock } from './invoice-stock.js';
-import { jobFacetCounts } from './job-facets.js';
+import { jobFacetCounts, addJobFilters, VISIT_TECH_SQL } from './job-facets.js';
 import { isOverdue, daysOverdue } from './overdue.js';
 import { tenantPhoneFromNotes } from './contact-roles.js';
 import * as PW from './plan-windows.js';
@@ -636,7 +637,6 @@ export async function attachContacts(env, jobs) {
   return jobs;
 }
 
-const VISIT_TECH_SQL = 'j.id IN (SELECT v.job_id FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.deleted_at IS NULL AND vt.user_id = ?)';
 async function applyTechFieldVisibility(env,actor,jobs) {
   if(!isTechActor(actor))return jobs;
   const r=await one(env,"SELECT value FROM settings WHERE key='access_fields'");
@@ -695,8 +695,8 @@ export async function listJobs(env, actor, a = {}) {
     w.push('(substr(j.scheduled_start,1,10) BETWEEN ? AND ? OR j.id IN (SELECT job_id FROM job_visits WHERE deleted_at IS NULL AND sched_date BETWEEN ? AND ?))'); b.push(lo, hi, lo, hi);
   }
   if (a.status) { w.push('j.status = ?'); b.push(a.status); }
+  addJobFilters(w,b,a);
   if (a.label) { w.push('upper(' + LS.JOB_LABEL_SQL + ') = ?'); b.push(String(a.label).trim().toUpperCase()); }
-  if (a.tech_id) { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(+a.tech_id, +a.tech_id, +a.tech_id); }
   if (a.customer_id) { w.push('j.customer_id = ?'); b.push(+a.customer_id); }
   if (a.approval) { w.push('j.approval = ?'); b.push(a.approval); }
   if (a.open === '1' || a.open === 1 || a.open === true) w.push("j.job_status='opened' AND j.status NOT IN ('complete','canceled')");
@@ -1264,6 +1264,7 @@ export async function getDocument(env, actor, { id, internal }) {   // `internal
   const wf = await getWorkflow(env);
   d.payments = await all(env, 'SELECT id,amount,method,reference,paid_at,recorded_by,provider,provider_payment_id,wallet,mode,status pay_status,refunded_amount FROM payments WHERE document_id=? ORDER BY paid_at, id', id);
   const paid = d.payments.reduce((sum, p) => sum + p.amount - (+p.refunded_amount || 0), 0);   // refunds put the balance back; test-mode payments never live in this table
+  d.card_rate = d.card_surcharge_pct_snapshot ?? wf.card_surcharge_pct;
   d.totals = computeTotals(d.lines, d, wf.card_surcharge_pct, paid);
   if (!internal) for (const l of d.lines) stripCost(l);   // invoices never carry cost
   for (const l of d.lines) l.line_total = Math.round((+l.qty || 0) * (+l.unit_price || 0) * 100 + 1e-7) / 100;
@@ -1466,17 +1467,19 @@ export async function createDocument(env, actor, a, ctx) {
     if (!a.job_id) throw err('visit_id needs job_id');
     if (!(await one(env, 'SELECT 1 x FROM job_visits WHERE id=? AND job_id=?', visitId, a.job_id))) throw err('visit_id is not a visit on this job', 404);
   }
+  const defaults = await business(env);
+  if (kind==='invoice' && a.payment_terms===undefined && defaults.terms) a={...a,payment_terms:defaults.terms};
   const dates = checkDocDates(a, { issue_date: azToday() });
   const jobPo = a.job_id ? (await optionalColumn(env, 'SELECT customer_po FROM jobs WHERE id=?', a.job_id))?.customer_po : null;
   const po = clipOffice(a.customer_po !== undefined ? a.customer_po : jobPo, 80);
   let r;
   try {
     r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date,customer_po) VALUES (?,'pending',?,?,?,?,?,?,?,?,?,?) RETURNING id")
-      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date, po).first();
+      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, defaults.tax), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date, po).first();
   } catch (e) {
     if (!/no such column|no column named/i.test(String(e?.message || e))) throw e;
     r = await env.DB.prepare("INSERT INTO documents (kind,number,job_id,customer_id,tax_rate,notes,created_by,pay_method,issue_date,payment_terms,due_date) VALUES (?,'pending',?,?,?,?,?,?,?,?,?) RETURNING id")
-      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, 0), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
+      .bind(kind, a.job_id ?? null, customer, parseTaxRate(a.tax_rate, defaults.tax), a.notes ?? null, actorLabel(actor), a.pay_method ?? null, dates.issue_date, dates.payment_terms, dates.due_date).first();
   }
   const custEx = (await one(env, 'SELECT tax_exempt FROM customers WHERE id=?', customer))?.tax_exempt;
   const exempt = a.tax_exempt != null && actor.type === 'user' && actor.role === 'admin' ? (a.tax_exempt ? 1 : 0) : (custEx ? 1 : 0);
@@ -2026,6 +2029,30 @@ export async function clearInvoicePrompt(env, jobId) {
 export async function dashboard(env, actor) {
   must(actor, 'read');
   const day = azToday();
+  if (isTechActor(actor)) {
+    const jobs = await listJobs(env, actor, { date: day });
+    const counts = {
+      total: jobs.length,
+      idle: jobs.filter(j => j.status === 'idle').length,
+      en_route: jobs.filter(j => j.status === 'en_route').length,
+      at_job: jobs.filter(j => j.status === 'at_job').length,
+      complete: jobs.filter(j => j.status === 'complete').length,
+      unassigned: 0,
+      queue: 0,
+      upcoming_maintenance: 0,
+    };
+    return {
+      date: day, counts, jobs, agenda: undefined,
+      flags_due: await all(env, `SELECT f.*, u.name assignee, j.job_number job_no, c.name customer FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id
+         WHERE f.complete=0 AND f.due_date <= ? AND f.assignee_id=? ORDER BY f.due_date LIMIT 30`, day, actor.id),
+      invoice_prompts: await invoicePromptRows(env, actor),
+      pending_jobs: [],
+      pending_documents: [],
+      suggestions: await all(env, `SELECT s.*, j.summary, c.name customer, u.name tech FROM job_suggestions s JOIN jobs j ON j.id=s.job_id JOIN customers c ON c.id=j.customer_id LEFT JOIN users u ON u.id=j.tech_id WHERE s.resolved IS NULL AND j.tech_id=?`, actor.id),
+      agreements_due: [],
+      open_invoices: { n: 0, amount: 0, overdue_n: 0, overdue_amount: 0 },
+    };
+  }
   const counts = await one(env, `SELECT count(*) total, sum(status='idle') idle, sum(status='en_route') en_route, sum(status='at_job') at_job,
      sum(status='complete') complete, sum(tech_id IS NULL AND status!='canceled') unassigned FROM jobs WHERE substr(scheduled_start,1,10)=?`, day);
   const queueJobs = await all(env, "SELECT * FROM jobs WHERE job_status='opened' AND status='idle' AND (scheduled_start IS NULL OR tech_id IS NULL)");
@@ -2044,8 +2071,15 @@ export async function dashboard(env, actor) {
     (!v.sched_date || !v.start_time || String(v.visit_key || '').startsWith('wex-request:')));
   counts.queue = queueSplit.visible.length + extras.filter(v => !heldIds.has(v.job_id)).length + additional.length;
   counts.upcoming_maintenance = queueSplit.deferred.length + extras.filter(v => heldIds.has(v.job_id)).length;
-  return { date: day, counts,
-    jobs: await listJobs(env, actor, { date: day }),
+  const jobs = await listJobs(env, actor, { date: day });
+  // Match the board's unit of work. A job may span days or have several visits today.
+  const agenda = actor.type==='user' && actor.role==='admin'
+    ? visitBlocks(jobs,day).filter(v=>v.status!=='canceled').map(v=>({
+        id:v.id, visit_id:v.visit_id, job_no:v.job_no, customer:v.customer, summary:v.summary,
+        scheduled_start:v.scheduled_start, tech_id:v.tech_id, tech:v.tech, status:v.status
+      }))
+    : undefined;
+  return { date: day, counts, jobs, agenda,
     flags_due: await all(env, `SELECT f.*, u.name assignee, j.job_number job_no, c.name customer FROM flags f JOIN users u ON u.id=f.assignee_id JOIN jobs j ON j.id=f.job_id JOIN customers c ON c.id=j.customer_id
        WHERE f.complete=0 AND f.due_date <= ? ORDER BY f.due_date LIMIT 30`, day),
     invoice_prompts: await invoicePromptRows(env, actor),

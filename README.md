@@ -1,6 +1,8 @@
-# FSM v40.37.0 (unbranded)
+# FSM v41.0.0 (unbranded)
 
-See RELEASE-40.37.0.md for upgrade instructions, draft privacy and verification.
+See [v41 release notes](RELEASE-41.0.0.md) for upgrade instructions, draft privacy and verification.
+
+Set the shared clock under **Settings → Company and scheduling → Clock time zone** and choose **Save clock**. Choosing a different zone changes the clock and staff activity timestamps. Appointment and reporting dates remain on Arizona time.
 
 <sub>[All releases](https://github.com/dshear78217-hash/Open-Source-Field-Management-Software/releases)</sub>
 

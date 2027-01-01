@@ -1,5 +1,16 @@
 # Changelog
 
+## v41.0.0
+
+- Set the team clock in Settings, preview the selected time zone and save it independently of company defaults. Scheduled times and report days remain in Arizona time.
+- Add a customizable office overview based on scheduled visits, grouped navigation, pinned pages, recent links and record search.
+- Improve mobile and desktop layouts, schedule controls, technician workload and My day. Preserve configured job and visit colors and callback behavior.
+- Add quick customer entry, paired billing and navigation addresses, and technician, priority, permit and city filters for jobs.
+- Show draft totals and unsaved invoice settings, check for unfinished item selections and use the configured card rate in the preview.
+- Organize settings and add shared office, address and billing defaults. No schema changes after migration 0063.
+
+See [v41.0.0 release notes](RELEASE-41.0.0.md) for upgrade instructions.
+
 ## v40.37.0
 
 - Record a manual payment once. Retries with the same key, including from another tab, return the first payment. The balance check, payment insert, invoice status, and audit row share one D1 batch.

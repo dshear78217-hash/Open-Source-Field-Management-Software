@@ -3,11 +3,21 @@ import * as LS from './list-sort.js';
 
 const PRESETS = ['all', 'today', 'this_week', 'last_7', 'this_month', 'last_month', 'last_30', 'last_90', 'this_year'];
 
+export const VISIT_TECH_SQL = 'j.id IN (SELECT v.job_id FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.deleted_at IS NULL AND vt.user_id = ?)';
+
+export function addJobFilters(w,b,a) {
+  if (a.priority) { w.push('j.priority = ?'); b.push(String(a.priority)); }
+  if (a.permit_status) { w.push('j.permit_status = ?'); b.push(String(a.permit_status)); }
+  if (String(a.city||'').trim()) { w.push('trim(l.city) = ? COLLATE NOCASE'); b.push(String(a.city).trim()); }
+  if (a.tech_id) { w.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR ${VISIT_TECH_SQL})`); b.push(+a.tech_id, +a.tech_id, +a.tech_id); }
+}
+
 export async function jobFacetCounts(env, actor, a, deps) {
   const { all, allIn, getSettings, totalsFromCents, SQL_SUB_C, SQL_TAXABLE_C, JOB_LABEL_SQL, teamJobRead } = deps;
   const tech = actor.type === 'user' && actor.role === 'tech';
   const scope = [];
   const binds = [];
+  addJobFilters(scope,binds,a);
   if (tech && !(teamJobRead && await teamJobRead(env))) {
     scope.push(`(j.tech_id = ? OR j.id IN (SELECT job_id FROM job_techs WHERE user_id = ?) OR j.id IN (SELECT v.job_id FROM job_visits v JOIN job_visit_techs vt ON vt.visit_id=v.id WHERE v.deleted_at IS NULL AND vt.user_id = ?))`);
     binds.push(actor.id, actor.id, actor.id);
