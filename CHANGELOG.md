@@ -1,5 +1,9 @@
 # Changelog
 
+## v41.0.1
+
+- Keep Money page headings, dollar amounts, and invoice numbers readable, and clarify the wording on that page. No changes to financial calculations or the database.
+
 ## v41.0.0
 
 - Set the team clock in Settings, preview the selected time zone and save it independently of company defaults. Scheduled times and report days remain in Arizona time.

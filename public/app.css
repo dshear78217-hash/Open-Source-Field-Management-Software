@@ -2342,3 +2342,84 @@ body:not(.layout-new) .office-nav a{display:flex;gap:10px;align-items:center}
 body.layout-new .tabbar :is(button,a).on{color:#0b695b}
 body.layout-new .inv-stick #fin-phone{background:#106455;border-color:#106455}
 body.layout-new .inv-stick #fin-phone:focus-visible{outline-color:white}
+
+/* Money page: keep column headings, dollar amounts and invoice numbers intact. */
+.money-page table.sl .money-invoice {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+@media screen and (min-width: 901px) {
+  .money-page .integ-body { grid-template-columns: minmax(0, 1fr); }
+  .money-page .integ-body > * { min-width: 0; }
+  .money-page .money-table-scroll { max-width: 100%; overflow-x: auto; }
+  .money-page table.sl th,
+  .money-page table.sl th a {
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+    hyphens: none;
+  }
+  .money-page table.sl td.right,
+  .money-page table.sl td.right a,
+  .money-page table.sl td.right b {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+  .money-page table.sl.money-aging th,
+  .money-page table.sl.money-aging td {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .money-page table.sl.money-aging th:first-child,
+  .money-page table.sl.money-aging td:first-child {
+    width: 30%;
+    min-width: 240px;
+  }
+}
+.money-page table.sl.money-aging td:first-child,
+.money-page table.sl.money-aging td:first-child .small,
+.money-page table.sl.money-aging td:first-child a,
+.money-page table.sl.money-aging td:first-child b {
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: manual;
+}
+.money-page table.sl.money-aging td.right,
+.money-page table.sl.money-aging td.right a,
+.money-page table.sl.money-aging td.right b {
+  white-space: nowrap !important;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+}
+@media screen and (min-width: 901px) {
+  .money-page table.sl.money-aging th.right,
+  .money-page table.sl.money-aging td.right {
+    min-width: 88px;
+    text-align: right;
+  }
+  .money-page table.sl.money-aging th:first-child,
+  .money-page table.sl.money-aging td:first-child {
+    width: auto;
+  }
+}
+
+/* Fit the aging table on smaller desktop screens; scroll only if still needed. */
+@media screen and (min-width: 901px) and (max-width: 1200px) {
+  .money-page table.sl.money-aging th,
+  .money-page table.sl.money-aging td {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  .money-page table.sl.money-aging th.right,
+  .money-page table.sl.money-aging td.right {
+    min-width: 76px;
+  }
+  .money-page table.sl.money-aging th:first-child,
+  .money-page table.sl.money-aging td:first-child {
+    min-width: 190px;
+  }
+}

@@ -1,11 +1,11 @@
-import { officeSettings, clockText } from './preferences.js?v=41.0.0';
-import { officeTools } from './office.js?v=41.0.0';
-import { recovery, purgeExpiredDrafts } from './recovery.js?v=41.0.0';
-import { customerNavigateChoice } from './navigate.js?v=41.0.0';
+import { officeSettings, clockText } from './preferences.js?v=41.0.1';
+import { officeTools } from './office.js?v=41.0.1';
+import { recovery, purgeExpiredDrafts } from './recovery.js?v=41.0.1';
+import { customerNavigateChoice } from './navigate.js?v=41.0.1';
 let drafts;
-import { operationsUI } from './operations-ui.js?v=41.0.0';
-import { BRAND } from './brand.js?v=41.0.0';
-import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=41.0.0';
+import { operationsUI } from './operations-ui.js?v=41.0.1';
+import { BRAND } from './brand.js?v=41.0.1';
+import { listControl, phoenixDay, phoenixTime, changeHash, resolveRange, DATE_OPTIONS, compareJobs, jobWorkDay, jobSortLabel, saveJobSort } from './list-controls.js?v=41.0.1';
 // FSM — dependency-free single-page app. Talks to /api/v1 (same API the AI agents use).
 const UI_LAYOUT_KEY = 'fsm-ui-layout';
 const SCHED_COLW_KEY = 'fsm-sched-colw';
@@ -831,7 +831,7 @@ async function flushQueue(){
 window.addEventListener('online',flushQueue);
 window.addEventListener('focus',flushQueue);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQueue();});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=41.0.0').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(BASE + '/sw.js?v=41.0.1').catch(() => {});
 
 function progressBar(j) {
   const stages = (j.progress || []).filter(p => !p.hidden);
@@ -4499,7 +4499,11 @@ async function moneyPage() {
   if (ME.role !== 'admin') { if (!setApp('<div class="card">The Money view is for the office.</div>', _rt)) return; return; }
   const p = qs(), range = p.get('range') || (p.get('from') ? 'custom' : 'this_month');
   const qsr = range === 'custom' ? `from=${p.get('from') || ''}&to=${p.get('to') || ''}` : `range=${range}`;
-  const r = await api(`/money/summary?${qsr}&terms_days=${+p.get('terms') || 0}`);
+  const r = await api(`/money/summary?${qsr}&terms_days=${+p.get('terms') || 0}`).catch(e => {
+    if (e.message === 'from must be on or before to') e.message = 'The start date must be on or before the end date.';
+    else if (e.message === 'from and to must be YYYY-MM-DD') e.message = 'Please choose a valid start date and end date.';
+    throw e;
+  });
   const bucket = p.get('bucket') || '';
   const agingLc = listControl({ key: 'money-aging', route, options: [
     ['default', 'Default order'], ['total_desc', 'Balance high→low', c => +c.total, 'desc'], ['total_asc', 'Balance low→high', c => +c.total],
@@ -4513,8 +4517,8 @@ async function moneyPage() {
   const t = r.totals, a = r.aging, B = [['current', 'Current'], ['d1_30', '1-30'], ['d31_60', '31-60'], ['d61_90', '61-90'], ['d90_plus', '90+']];
   const csvLink = (tbl, n = 'CSV') => `<a class="btn ghost sm" href="${BASE}/api/v1/money/csv?table=${tbl}&${qsr}" download>⬇ ${n}</a>`;
   const salesTbl = (k, title, tbl) => `<div class="card"><div class="row"><h2>${title}</h2><span class="sp"></span>${csvLink(tbl)}</div>${k === 'by_month' ? '' : salesLc.html()}<table class="sl"><tr><th>${k === 'by_month' ? 'Month' : k === 'by_tech' ? 'Tech' : 'Job type'}</th><th class="right">Invoices</th><th class="right">Sales (before tax)</th><th class="right">Tax</th><th class="right">Total</th></tr>
-    ${(k === 'by_month' ? r.sales[k] : salesLc.apply(r.sales[k])).map(o => `<tr><td data-label="${title}">${esc(k === 'by_month' ? monthLabel(o.key) : o.key)}</td><td class="right" data-label="Invoices">${o.invoices}</td><td class="right" data-label="Sales">${money(o.sales)}</td><td class="right" data-label="Tax">${money(o.tax)}</td><td class="right" data-label="Total">${money(o.total)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices in this range</td></tr>'}</table></div>`;
-  if (!setApp(`<div class="integ integ-wide">
+    ${(k === 'by_month' ? r.sales[k] : salesLc.apply(r.sales[k])).map(o => `<tr><td data-label="${title}">${esc(k === 'by_month' ? monthLabel(o.key) : o.key)}</td><td class="right" data-label="Invoices">${o.invoices}</td><td class="right" data-label="Sales">${money(o.sales)}</td><td class="right" data-label="Tax">${money(o.tax)}</td><td class="right" data-label="Total">${money(o.total)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices for the selected dates.</td></tr>'}</table></div>`;
+  if (!setApp(`<div class="integ integ-wide money-page">
   <div class="integ-head">
     <div><h1>Money</h1><p class="integ-lead">See what was invoiced and collected in this app, who still owes, and sales tax. Download a spreadsheet of any table. <a href="#/quickbooks">QuickBooks</a> stays the official books.</p></div>
     <span class="integ-status is-off">Reporting only</span>
@@ -4523,13 +4527,13 @@ async function moneyPage() {
     <li class="card integ-step">
       <div class="integ-step-h"><span class="integ-n">1</span><div class="integ-step-t">
         <h2>Choose the dates</h2>
-        <p class="muted">Totals, sales, and payments use this range. Who still owes is a snapshot as of the end of the range.</p>
+        <p class="muted">Totals, sales, and payments are for the dates you select. Unpaid balances show what customers owed at the end of this period, or today if the period has not ended.</p>
       </div></div>
       <div class="integ-body">
         <div class="row"><label class="lc-field"><span>Date range</span><select id="money-preset"><option value="">Choose a range…</option>${DATE_OPTIONS.filter(([k]) => k !== 'custom').map(([k, n]) => `<option value="${k}" ${p.get('preset') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
         <div class="row">${[['this_month', 'This month'], ['last_month', 'Last month'], ['ytd', 'Year to date']].map(([k, n]) => `<a class="qchip ${range === k ? 'on' : ''}" href="#/money?range=${k}">${n}</a>`).join('')}</div>
         <form id="mr" class="row small"><span class="muted">Custom</span><input type="date" name="from" value="${esc(r.range.from)}"><span>to</span><input type="date" name="to" value="${esc(r.range.to)}"><button class="btn sm">Show</button>
-          <span class="sp"></span><span class="muted">${esc(r.range.from)} to ${esc(r.range.to)} · Arizona time</span><a class="btn ghost sm" href="#/money">Clear (this month)</a></form>
+          <span class="sp"></span><span class="muted">${esc(r.range.from)} to ${esc(r.range.to)} · Arizona time</span><a class="btn ghost sm" href="#/money">Reset to this month</a></form>
       </div>
     </li>
     <li class="card integ-step">
@@ -4546,14 +4550,14 @@ async function moneyPage() {
     <li class="card integ-step">
       <div class="integ-step-h"><span class="integ-n">3</span><div class="integ-step-t">
         <div class="row"><h2>Who still owes</h2><span>${csvLink('aging', 'Customers CSV')}${csvLink('aging_invoices', 'Invoices CSV')}</span></div>
-        <p class="muted">Open invoice balances, grouped by how many days past the due date they are. Tap a bucket to see those invoices.</p>${agingLc.html()}
+        <p class="muted">Unpaid invoice balances, grouped by days overdue (1-30, 31-60, 61-90, and 90+ days). Select a column heading or an amount to see those invoices.</p>${agingLc.html()}
       </div></div>
       <div class="integ-body">
-        <table class="sl"><tr><th>Customer</th>${B.map(([k, n]) => `<th class="right"><a href="#/money?${qsr}&bucket=${k}">${n}</a></th>`).join('')}<th class="right">Total</th></tr>
-        ${a.customers.map(c => `<tr><td data-label="Customer"><a href="#/customers/${c.customer_id}"><b>${esc(c.customer)}</b></a><div class="small">${c.invoices.map(i => `<a href="#/documents/${i.document_id}">${esc(i.number)}</a> ${money(i.balance)} (${i.days_overdue || 0}d overdue)`).join(' · ')}</div></td>${B.map(([k, n]) => `<td class="right" data-label="${n}">${c[k] ? `<a href="#/money?${qsr}&bucket=${k}">${money(c[k])}</a>` : '—'}</td>`).join('')}<td class="right" data-label="Total"><b>${money(c.total)}</b></td></tr>`).join('') || `<tr><td colspan=7 class="muted">Nothing outstanding 🎉</td></tr>`}
-        <tr class="tot"><td><b>Total</b></td>${B.map(([k]) => `<td class="right"><a href="#/money?${qsr}&bucket=${k}"><b>${money(a.buckets[k])}</b></a></td>`).join('')}<td class="right"><b>${money(t.outstanding)}</b></td></tr></table>
+        <div class="money-table-scroll"><table class="sl money-aging"><tr><th>Customer</th>${B.map(([k, n]) => `<th class="right"><a href="#/money?${qsr}&bucket=${k}">${n}</a></th>`).join('')}<th class="right">Total</th></tr>
+        ${a.customers.map(c => `<tr><td data-label="Customer"><a href="#/customers/${c.customer_id}"><b>${esc(c.customer)}</b></a><div class="small">${c.invoices.map(i => `<a class="money-invoice" href="#/documents/${i.document_id}">${esc(i.number)}</a> ${money(i.balance)} (${i.days_overdue > 0 ? i.days_overdue + 'd overdue' : 'not overdue'})`).join(' · ')}</div></td>${B.map(([k, n]) => `<td class="right" data-label="${n}">${c[k] ? `<a href="#/money?${qsr}&bucket=${k}">${money(c[k])}</a>` : '—'}</td>`).join('')}<td class="right" data-label="Total"><b>${money(c.total)}</b></td></tr>`).join('') || `<tr><td colspan=7 class="muted">No unpaid invoices as of this date.</td></tr>`}
+        <tr class="tot"><td><b>Total</b></td>${B.map(([k]) => `<td class="right"><a href="#/money?${qsr}&bucket=${k}"><b>${money(a.buckets[k])}</b></a></td>`).join('')}<td class="right"><b>${money(t.outstanding)}</b></td></tr></table></div>
         <p class="small muted">Aging uses each invoice’s due date. Current means the due date is today or later, or the invoice has no due date.</p>
-        ${bucket && B.some(([k]) => k === bucket) ? (() => { const label = B.find(([k]) => k === bucket)[1]; const rows = a.customers.flatMap(c => c.invoices.filter(i => i.bucket === bucket).map(i => ({ ...i, customer: c.customer, customer_id: c.customer_id }))); return `<div class="card" id="money-aging-drill"><div class="row"><h3>${esc(label)} invoices</h3><span class="sp"></span><a class="btn ghost sm" href="#/money?${qsr}">Show all buckets</a></div><table class="sl"><tr><th>Customer</th><th>Invoice</th><th>Due</th><th class="right">Days overdue</th><th class="right">Balance</th></tr>${rows.map(i => `<tr><td><a href="#/customers/${i.customer_id}">${esc(i.customer)}</a></td><td><a href="#/documents/${i.document_id}">${esc(i.number)}</a></td><td>${esc(i.due_date || '—')}</td><td class="right">${i.days_overdue || 0}</td><td class="right">${money(i.balance)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No invoices in this bucket</td></tr>'}</table></div>`; })() : ''}
+        ${bucket && B.some(([k]) => k === bucket) ? (() => { const label = B.find(([k]) => k === bucket)[1]; const rows = a.customers.flatMap(c => c.invoices.filter(i => i.bucket === bucket).map(i => ({ ...i, customer: c.customer, customer_id: c.customer_id }))); return `<div class="card" id="money-aging-drill"><div class="row"><h3>${esc(bucket === 'current' ? 'Current invoices' : 'Invoices ' + label + ' days overdue')}</h3><span class="sp"></span><a class="btn ghost sm" href="#/money?${qsr}">Show all unpaid invoices</a></div><div class="money-table-scroll"><table class="sl money-aging"><tr><th>Customer</th><th>Invoice</th><th>Due</th><th class="right">Days overdue</th><th class="right">Balance</th></tr>${rows.map(i => `<tr><td><a href="#/customers/${i.customer_id}">${esc(i.customer)}</a></td><td><a class="money-invoice" href="#/documents/${i.document_id}">${esc(i.number)}</a></td><td>${esc(i.due_date || '—')}</td><td class="right">${i.days_overdue || 0}</td><td class="right">${money(i.balance)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">There are no invoices in this group.</td></tr>'}</table></div>`; })() : ''}
       </div>
     </li>
     <li class="card integ-step">
@@ -4569,14 +4573,14 @@ async function moneyPage() {
     <li class="card integ-step">
       <div class="integ-step-h"><span class="integ-n">5</span><div class="integ-step-t">
         <h2>Payments and sales tax</h2>
-        <p class="muted">How money came in, and sales tax billed versus collected, by month.</p>
+        <p class="muted">Payments received by payment method, and sales tax billed and collected each month.</p>
       </div></div>
       <div class="integ-body">
-        <div class="grid g2"><div class="card"><div class="row"><h2>Payments by method</h2><span class="sp"></span>${csvLink('payments')}</div><table class="sl"><tr><th>Method</th><th class="right">Payments</th><th class="right">Amount</th><th class="right">Card fees in it</th></tr>
-          ${r.payments.by_method.map(m => `<tr><td data-label="Method">${esc(m.method)}</td><td class="right" data-label="Payments">${m.payments}</td><td class="right" data-label="Amount">${money(m.amount)}</td><td class="right" data-label="Card fees">${m.card_fees ? money(m.card_fees) : '—'}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No payments in this range</td></tr>'}</table></div>
+        <div class="grid g2"><div class="card"><div class="row"><h2>Payments by method</h2><span class="sp"></span>${csvLink('payments')}</div><table class="sl"><tr><th>Method</th><th class="right">Payments</th><th class="right">Amount</th><th class="right">Included card fees</th></tr>
+          ${r.payments.by_method.map(m => `<tr><td data-label="Method">${esc(new Map([['check', 'Check'], ['card', 'Card'], ['cash', 'Cash'], ['other', 'Other'], ['ach', 'ACH']]).get(m.method) || m.method)}</td><td class="right" data-label="Payments">${m.payments}</td><td class="right" data-label="Amount">${money(m.amount)}</td><td class="right" data-label="Card fees">${m.card_fees ? money(m.card_fees) : '—'}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No payments for the selected dates.</td></tr>'}</table></div>
           <div class="card"><div class="row"><h2>Sales tax by month</h2><span class="sp"></span>${csvLink('sales_tax')}</div><table class="sl"><tr><th>Month</th><th class="right">Taxable sales</th><th class="right">Tax billed</th><th class="right">Tax collected</th></tr>
-          ${r.sales_tax.by_month.map(m => `<tr><td data-label="Month">${monthLabel(m.month)}</td><td class="right" data-label="Taxable">${money(m.taxable_sales)}</td><td class="right" data-label="Billed">${money(m.tax_billed)}</td><td class="right" data-label="Collected">${money(m.tax_collected)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No invoices in this range</td></tr>'}</table>
-          <p class="small muted">${esc(r.sales_tax.note)}</p></div></div>
+          ${r.sales_tax.by_month.map(m => `<tr><td data-label="Month">${monthLabel(m.month)}</td><td class="right" data-label="Taxable">${money(m.taxable_sales)}</td><td class="right" data-label="Billed">${money(m.tax_billed)}</td><td class="right" data-label="Collected">${money(m.tax_collected)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">No invoices for the selected dates.</td></tr>'}</table>
+          <p class="small muted">${esc(r.sales_tax.note === 'Filing reference only: confirm rates and amounts with your tax return / QuickBooks.' ? 'Use these figures as a reference. Before filing, check the rates and amounts against your tax return or QuickBooks.' : r.sales_tax.note)}</p></div></div>
       </div>
     </li>
   </ol>

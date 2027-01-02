@@ -1,4 +1,4 @@
-# FSM v41.0.0 (unbranded)
+# FSM v41.0.1 (unbranded)
 
 See [v41 release notes](RELEASE-41.0.0.md) for upgrade instructions, draft privacy and verification.
 
